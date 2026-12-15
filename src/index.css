@@ -1,0 +1,134 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "Public Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    overflow-x: clip;
+  }
+
+  body {
+    overflow-x: clip;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  a[href],
+  select:not(:disabled),
+  summary {
+    cursor: pointer;
+    transition-property: color, background-color, border-color, box-shadow, opacity, transform;
+    transition-duration: 150ms;
+    transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not(:disabled),
+  select:not(:disabled),
+  textarea:not(:disabled) {
+    transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not(:disabled):hover:not(:focus),
+  select:not(:disabled):hover:not(:focus),
+  textarea:not(:disabled):hover:not(:focus) {
+    border-color: #94a3b8;
+  }
+
+  .dark input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not(:disabled):hover:not(:focus),
+  .dark select:not(:disabled):hover:not(:focus),
+  .dark textarea:not(:disabled):hover:not(:focus) {
+    border-color: #475569;
+  }
+
+  tbody tr {
+    transition: background-color 150ms ease;
+  }
+
+  tbody tr:hover {
+    background-color: rgba(241, 245, 249, 0.78);
+  }
+
+  .dark tbody tr:hover {
+    background-color: rgba(30, 41, 59, 0.48);
+  }
+
+  main .divide-y > div {
+    transition: background-color 150ms ease;
+  }
+
+  main .divide-y > div:hover {
+    background-color: rgba(248, 250, 252, 0.85);
+  }
+
+  .dark main .divide-y > div:hover {
+    background-color: rgba(30, 41, 59, 0.35);
+  }
+
+  main .rounded-xl.border {
+    transition: border-color 180ms ease, box-shadow 180ms ease;
+  }
+
+  main .rounded-xl.border:hover {
+    border-color: #cbd5e1;
+    box-shadow: 0 4px 14px -4px rgba(15, 23, 42, 0.08);
+  }
+
+  .dark main .rounded-xl.border:hover {
+    border-color: #334155;
+    box-shadow: 0 6px 18px -4px rgba(0, 0, 0, 0.35);
+  }
+}
+
+@media print {
+  @page {
+    margin: 8mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-container {
+    display: block !important;
+    width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: none !important;
+    background: #ffffff !important;
+  }
+
+  .voucher-card-print {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
