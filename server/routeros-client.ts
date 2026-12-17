@@ -13,6 +13,21 @@ export interface RouterConnectionParams {
   mode: 'api' | 'rest';
 }
 
+const restHttpAgent = new http.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 30_000,
+  maxSockets: 16,
+  maxFreeSockets: 8,
+});
+
+const restHttpsAgent = new https.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 30_000,
+  maxSockets: 16,
+  maxFreeSockets: 8,
+  rejectUnauthorized: false,
+});
+
 export function validateRouterTarget(host: string, port: number): void {
   const trimmed = (host || '').trim().toLowerCase();
   if (!trimmed) {
@@ -120,13 +135,17 @@ class RouterOSBinaryClient {
     collected: string[][];
   }> = [];
 
+  isHealthy(): boolean {
+    return Boolean(this.socket && !this.socket.destroyed && this.socket.writable);
+  }
+
   private async openSocket(params: RouterConnectionParams): Promise<void> {
     this.buffer = Buffer.alloc(0);
     this.currentSentence = [];
     this.waiters = [];
 
     await new Promise<void>((resolve, reject) => {
-      const timeoutMs = 6000;
+      const timeoutMs = 4500;
       const isIp = net.isIP(params.host) !== 0;
       const socket = params.useTls
         ? tls.connect({
@@ -136,6 +155,9 @@ class RouterOSBinaryClient {
             ...(isIp ? {} : { servername: params.host }),
           })
         : net.createConnection({ host: params.host, port: params.port });
+
+      socket.setNoDelay(true);
+      socket.setKeepAlive(true, 15_000);
 
       const timer = setTimeout(() => {
         socket.destroy();
@@ -167,6 +189,7 @@ class RouterOSBinaryClient {
       });
 
       socket.on('close', () => {
+        this.socket = null;
         while (this.waiters.length > 0) {
           const w = this.waiters.shift();
           w?.reject(new Error('RouterOS connection closed unexpectedly.'));
@@ -276,9 +299,9 @@ class RouterOSBinaryClient {
     }
   }
 
-  send(words: string[], timeoutMs = 8000): Promise<string[][]> {
+  send(words: string[], timeoutMs = 6500): Promise<string[][]> {
     return new Promise((resolve, reject) => {
-      if (!this.socket || this.socket.destroyed) {
+      if (!this.socket || this.socket.destroyed || !this.socket.writable) {
         reject(new Error('Not connected to RouterOS.'));
         return;
       }
@@ -303,7 +326,7 @@ class RouterOSBinaryClient {
     });
   }
 
-  async command(words: string[], timeoutMs = 8000): Promise<Array<Record<string, string>>> {
+  async command(words: string[], timeoutMs = 6500): Promise<Array<Record<string, string>>> {
     const sentences = await this.send(words, timeoutMs);
     const rows: Array<Record<string, string>> = [];
     for (const sentence of sentences) {
@@ -333,11 +356,133 @@ class RouterOSBinaryClient {
   }
 }
 
+interface PooledBinaryEntry {
+  key: string;
+  client: RouterOSBinaryClient;
+  busy: boolean;
+  lastUsedAt: number;
+}
+
+const MAX_POOLED_PER_KEY = 3;
+const BINARY_POOL_IDLE_TTL_MS = 35_000;
+const binaryPool = new Map<string, PooledBinaryEntry[]>();
+
+function makePoolKey(params: RouterConnectionParams): string {
+  return crypto
+    .createHash('sha256')
+    .update(
+      JSON.stringify([
+        params.host.trim().toLowerCase(),
+        params.port,
+        params.username,
+        params.password,
+        params.useTls,
+      ])
+    )
+    .digest('hex');
+}
+
+function isRetryableSocketError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message.toLowerCase() : '';
+  return (
+    msg.includes('connection closed') ||
+    msg.includes('not connected') ||
+    msg.includes('econnreset') ||
+    msg.includes('epipe') ||
+    msg.includes('socket error')
+  );
+}
+
+async function acquireBinaryClient(
+  params: RouterConnectionParams,
+  preferPooled = true
+): Promise<{ client: RouterOSBinaryClient; release: (discard?: boolean) => void; reused: boolean }> {
+  const key = makePoolKey(params);
+  let bucket = binaryPool.get(key) || [];
+
+  if (preferPooled) {
+    // Prune dead idle entries
+    bucket = bucket.filter((entry) => {
+      if (!entry.busy && !entry.client.isHealthy()) {
+        entry.client.close();
+        return false;
+      }
+      return true;
+    });
+    binaryPool.set(key, bucket);
+
+    const idle = bucket.find((e) => !e.busy && e.client.isHealthy());
+    if (idle) {
+      idle.busy = true;
+      idle.lastUsedAt = Date.now();
+      return {
+        client: idle.client,
+        reused: true,
+        release: (discard = false) => releaseEntry(idle, discard),
+      };
+    }
+  }
+
+  const client = new RouterOSBinaryClient();
+  await client.connect(params);
+
+  if (preferPooled && bucket.length < MAX_POOLED_PER_KEY) {
+    const entry: PooledBinaryEntry = {
+      key,
+      client,
+      busy: true,
+      lastUsedAt: Date.now(),
+    };
+    bucket.push(entry);
+    binaryPool.set(key, bucket);
+    return {
+      client,
+      reused: false,
+      release: (discard = false) => releaseEntry(entry, discard),
+    };
+  }
+
+  return {
+    client,
+    reused: false,
+    release: () => client.close(),
+  };
+}
+
+function releaseEntry(entry: PooledBinaryEntry, discard: boolean): void {
+  if (discard || !entry.client.isHealthy()) {
+    entry.client.close();
+    const bucket = binaryPool.get(entry.key) || [];
+    const next = bucket.filter((e) => e !== entry);
+    if (next.length > 0) binaryPool.set(entry.key, next);
+    else binaryPool.delete(entry.key);
+    return;
+  }
+  entry.busy = false;
+  entry.lastUsedAt = Date.now();
+}
+
+const sweepTimer = setInterval(() => {
+  const now = Date.now();
+  for (const [key, bucket] of binaryPool.entries()) {
+    const kept = bucket.filter((entry) => {
+      if (!entry.busy && (now - entry.lastUsedAt > BINARY_POOL_IDLE_TTL_MS || !entry.client.isHealthy())) {
+        entry.client.close();
+        return false;
+      }
+      return true;
+    });
+    if (kept.length > 0) binaryPool.set(key, kept);
+    else binaryPool.delete(key);
+  }
+}, 15_000);
+sweepTimer.unref?.();
+
 async function executeRestCommand(
   params: RouterConnectionParams,
   apiPath: string,
   args: Record<string, string> = {},
-  timeoutMs = 6500
+  timeoutMs = 6000
 ): Promise<Array<Record<string, unknown>>> {
   const cleanPath = apiPath.replace(/^\//, '');
   const isPrintNoArgs = apiPath.endsWith('/print') && Object.keys(args).length === 0;
@@ -366,6 +511,7 @@ async function executeRestCommand(
         path: `/rest/${restEndpoint}`,
         method,
         headers,
+        agent: params.useTls ? restHttpsAgent : restHttpAgent,
         timeout: timeoutMs,
         ...(params.useTls
           ? {
@@ -437,13 +583,29 @@ export async function runRouterOSCommand(
     return await executeRestCommand(params, apiPath, args, timeoutMs);
   }
 
-  const client = new RouterOSBinaryClient();
+  const words = [apiPath, ...Object.entries(args).map(([k, v]) => `=${k}=${v}`)];
+  const lease = await acquireBinaryClient(params, true);
+  let discarded = false;
   try {
-    await client.connect(params);
-    const words = [apiPath, ...Object.entries(args).map(([k, v]) => `=${k}=${v}`)];
-    return await client.command(words, timeoutMs);
+    return await lease.client.command(words, timeoutMs);
+  } catch (err) {
+    if (lease.reused && isRetryableSocketError(err)) {
+      discarded = true;
+      lease.release(true);
+      const fresh = await acquireBinaryClient(params, false);
+      try {
+        return await fresh.client.command(words, timeoutMs);
+      } finally {
+        fresh.release(true);
+      }
+    }
+    if (isRetryableSocketError(err)) {
+      discarded = true;
+    }
+    throw err;
   } finally {
-    client.close();
+    if (!discarded) lease.release(false);
+    else lease.release(true);
   }
 }
 
@@ -464,23 +626,48 @@ export async function runRouterOSBatch(
     );
   }
 
-  const client = new RouterOSBinaryClient();
-  try {
-    await client.connect(params);
+  const runOnClient = async (
+    client: RouterOSBinaryClient
+  ): Promise<Array<PromiseSettledResult<Array<Record<string, unknown>>>>> => {
     const results: Array<PromiseSettledResult<Array<Record<string, unknown>>>> = [];
-    for (const c of calls) {
+    for (let i = 0; i < calls.length; i += 1) {
+      const c = calls[i];
       try {
         const words = [c.path, ...Object.entries(c.args || {}).map(([k, v]) => `=${k}=${v}`)];
         const value = await client.command(words);
         results.push({ status: 'fulfilled', value });
       } catch (reason) {
+        if (i === 0 && isRetryableSocketError(reason)) {
+          throw reason;
+        }
         results.push({ status: 'rejected', reason });
       }
     }
     return results;
+  };
+
+  try {
+    const lease = await acquireBinaryClient(params, true);
+    let discarded = false;
+    try {
+      return await runOnClient(lease.client);
+    } catch (err) {
+      if (lease.reused && isRetryableSocketError(err)) {
+        discarded = true;
+        lease.release(true);
+        const fresh = await acquireBinaryClient(params, false);
+        try {
+          return await runOnClient(fresh.client);
+        } finally {
+          fresh.release(true);
+        }
+      }
+      if (isRetryableSocketError(err)) discarded = true;
+      throw err;
+    } finally {
+      lease.release(discarded);
+    }
   } catch (connErr) {
     return calls.map(() => ({ status: 'rejected', reason: connErr }));
-  } finally {
-    client.close();
   }
 }

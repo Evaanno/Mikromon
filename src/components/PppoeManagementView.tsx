@@ -146,15 +146,26 @@ export function PppoeManagementView({
 
   useEffect(() => {
     if (tab !== 'active' || !autoRefreshActive) return;
+    let inFlight = false;
+    let cancelled = false;
     const timer = setInterval(async () => {
+      if (inFlight || cancelled || document.visibilityState === 'hidden') return;
+      inFlight = true;
       try {
         const res = await mikrotikApi.getPppoeActive(sessionId);
-        setActiveSessions(res.active || []);
+        if (!cancelled) {
+          setActiveSessions(res.active || []);
+        }
       } catch {
         // skip transient poll error
+      } finally {
+        inFlight = false;
       }
     }, 3000);
-    return () => clearInterval(timer);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [sessionId, tab, autoRefreshActive]);
 
   const activeNames = useMemo(
@@ -1015,14 +1026,37 @@ export function PppoeManagementView({
 
       {/* TAB 2: ACTIVE PPPoE SESSIONS */}
       {tab === 'active' && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="bg-white/92 dark:bg-slate-900/92 backdrop-blur-xs border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          {filteredActive.length > 0 && (
+            <div className="px-4 py-2.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                {autoRefreshActive && (
+                  <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 font-medium">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+                    Live 3s
+                  </span>
+                )}
+                <span>{filteredActive.length} active PPPoE sessions</span>
+              </div>
+              <div className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                Total Live RX{' '}
+                <span className="text-blue-600 dark:text-blue-400 font-semibold">
+                  {formatBps(filteredActive.reduce((sum, a) => sum + (a.rxBitsPerSecond || 0), 0))}
+                </span>{' '}
+                · TX{' '}
+                <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                  {formatBps(filteredActive.reduce((sum, a) => sum + (a.txBitsPerSecond || 0), 0))}
+                </span>
+              </div>
+            </div>
+          )}
           {filteredActive.length === 0 ? (
             <div className="p-10 text-center space-y-2">
               <div className="text-sm font-semibold text-slate-900 dark:text-white">
                 No Active PPPoE Sessions
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Connected PPPoE client tunnels, assigned IPs, caller MAC addresses, and uptime will appear here in real time.
+                Connected PPPoE client tunnels, assigned IPs, caller MAC addresses, and live RX/TX traffic will appear here in real time.
               </p>
             </div>
           ) : (
@@ -1045,18 +1079,26 @@ export function PppoeManagementView({
                     </div>
 
                     <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
-                      <div>
-                        <div className="text-slate-400 font-sans">Download (Rx)</div>
-                        <div className="text-slate-800 dark:text-slate-200 tabular-nums">
+                      <div className="rounded-lg bg-blue-50/70 dark:bg-blue-950/30 border border-blue-100 dark:border-blue-900/50 px-2.5 py-1.5">
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 font-sans uppercase tracking-wide">
+                          Live RX
+                        </div>
+                        <div className="text-blue-600 dark:text-blue-400 font-semibold text-xs tabular-nums">
+                          {formatBps(a.rxBitsPerSecond)}
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
                           {formatBytes(a.rxByte)}
-                          {a.rxBitsPerSecond > 0 ? ` (${formatBps(a.rxBitsPerSecond)})` : ''}
                         </div>
                       </div>
-                      <div>
-                        <div className="text-slate-400 font-sans">Upload (Tx)</div>
-                        <div className="text-slate-800 dark:text-slate-200 tabular-nums">
+                      <div className="rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-100 dark:border-emerald-900/50 px-2.5 py-1.5 text-right">
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 font-sans uppercase tracking-wide">
+                          Live TX
+                        </div>
+                        <div className="text-emerald-700 dark:text-emerald-400 font-semibold text-xs tabular-nums">
+                          {formatBps(a.txBitsPerSecond)}
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
                           {formatBytes(a.txByte)}
-                          {a.txBitsPerSecond > 0 ? ` (${formatBps(a.txBitsPerSecond)})` : ''}
                         </div>
                       </div>
                     </div>
@@ -1093,7 +1135,8 @@ export function PppoeManagementView({
                       <th className="py-2.5 px-4 font-medium">Caller-ID (MAC)</th>
                       <th className="py-2.5 px-4 font-medium">Uptime</th>
                       <th className="py-2.5 px-4 font-medium">Service / Encoding</th>
-                      <th className="py-2.5 px-4 font-medium text-right">Rx / Tx Traffic</th>
+                      <th className="py-2.5 px-3 font-medium text-right">Live RX</th>
+                      <th className="py-2.5 px-3 font-medium text-right">Live TX</th>
                       <th className="py-2.5 px-4 font-medium text-right">Actions</th>
                     </tr>
                   </thead>
@@ -1119,9 +1162,21 @@ export function PppoeManagementView({
                           {a.service}
                           {a.encoding ? ` · ${a.encoding}` : ''}
                         </td>
-                        <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                          <div>Rx {formatBytes(a.rxByte)}</div>
-                          <div className="text-[11px] text-slate-500">Tx {formatBytes(a.txByte)}</div>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                          <div className="text-blue-600 dark:text-blue-400 font-semibold">
+                            {formatBps(a.rxBitsPerSecond)}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {formatBytes(a.rxByte)}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                          <div className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                            {formatBps(a.txBitsPerSecond)}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {formatBytes(a.txByte)}
+                          </div>
                         </td>
                         <td className="py-2.5 px-4 text-right">
                           <div className="inline-flex items-center gap-1.5">

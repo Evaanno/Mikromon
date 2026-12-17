@@ -15,10 +15,9 @@ export function PageTransition({
   return (
     <motion.div
       key={transitionKey}
-      initial={{ opacity: 0, y: 10 }}
+      initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -6 }}
-      transition={{ duration: 0.22, ease: MOTION_EASE }}
+      transition={{ duration: 0.14, ease: MOTION_EASE }}
       className={className}
     >
       {children}

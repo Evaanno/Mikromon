@@ -1,11 +1,17 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
   AlertTriangle,
+  ArrowRight,
   BellRing,
+  Cable,
+  CheckCircle2,
   Edit3,
+  Link2,
+  Link2Off,
   Plus,
+  Power,
   RefreshCw,
   SlidersHorizontal,
   Trash2,
@@ -22,9 +28,15 @@ import {
   type BandwidthUnit,
 } from '../lib/bandwidthThresholds';
 import { formatBps, formatBytes } from '../lib/format';
-import type { RouterInterface, SimpleQueue, TrafficSample } from '../types/mikrotik';
+import { buildMonotoneAreaPath } from '../lib/trafficCurve';
+import type {
+  CableTestResult,
+  RouterInterface,
+  SimpleQueue,
+  TrafficSample,
+} from '../types/mikrotik';
 import { LiveTrafficChart } from './LiveTrafficChart';
-import { MOTION_EASE } from './MotionPrimitives';
+import { MOTION_EASE, MotionModal } from './MotionPrimitives';
 
 interface BandwidthMonitorViewProps {
   sessionId: string;
@@ -45,42 +57,152 @@ interface BandwidthMonitorViewProps {
   pollIntervalMs: number;
   onChangeInterval: (ms: number) => void;
   onInterfacesChanged: () => void;
+  onOpenQueueManager?: () => void;
 }
 
-function MiniSparkline({ points }: { points: Array<{ rx: number; tx: number }> }) {
+function MiniSparkline({
+  points,
+  alertLevel = 'normal',
+}: {
+  points: Array<{ rx: number; tx: number }>;
+  alertLevel?: 'normal' | 'warning' | 'exceeded';
+}) {
+  const uid = useId().replace(/:/g, '');
   const safe = points || [];
   if (safe.length < 2) {
     return (
-      <div className="h-8 flex items-center text-[11px] font-mono text-slate-400">
+      <div className="h-9 flex items-center text-[11px] font-mono text-slate-400">
         Sampling...
       </div>
     );
   }
   const w = 180;
-  const h = 32;
+  const h = 36;
+  const padTop = 4;
+  const base = h - 2;
+  const usableH = base - padTop;
   const maxVal = Math.max(
     1_000_000,
     ...safe.map((p) => Math.max(p.rx, p.tx))
   );
-  const rxPath = safe
-    .map((p, i) => {
-      const x = (i / (safe.length - 1)) * w;
-      const y = h - (p.rx / maxVal) * (h - 4) - 2;
-      return `${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
-    })
-    .join(' ');
-  const txPath = safe
-    .map((p, i) => {
-      const x = (i / (safe.length - 1)) * w;
-      const y = h - (p.tx / maxVal) * (h - 4) - 2;
-      return `${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
-    })
-    .join(' ');
+
+  const rxPts = safe.map((p, i) => ({
+    x: (i / (safe.length - 1)) * w,
+    y: base - (p.rx / maxVal) * usableH,
+  }));
+  const txPts = safe.map((p, i) => ({
+    x: (i / (safe.length - 1)) * w,
+    y: base - (p.tx / maxVal) * usableH,
+  }));
+
+  const rxCurve = buildMonotoneAreaPath(rxPts, base, padTop);
+  const txCurve = buildMonotoneAreaPath(txPts, base, padTop);
+
+  let peakRxPt = rxPts[0];
+  let sumRx = 0;
+  for (let i = 0; i < safe.length; i += 1) {
+    sumRx += safe[i].rx;
+    if (rxPts[i].y < peakRxPt.y) peakRxPt = rxPts[i];
+  }
+  const avgRx = sumRx / safe.length;
+  const latestRxPt = rxPts[rxPts.length - 1];
+  const hasSpike = Math.max(...safe.map((p) => p.rx)) > Math.max(avgRx * 1.18, 25_000);
+  const spikeCutY = Math.min(base - 4, peakRxPt.y + (base - peakRxPt.y) * 0.36);
+
+  const rxPeakColor =
+    alertLevel === 'exceeded'
+      ? '#F87171'
+      : alertLevel === 'warning'
+        ? '#FBBF24'
+        : '#38BDF8';
+  const txPeakColor =
+    alertLevel === 'exceeded'
+      ? '#FB7185'
+      : alertLevel === 'warning'
+        ? '#FCD34D'
+        : '#34D399';
+
+  const ids = {
+    rxStroke: `sp-rx-s-${uid}`,
+    txStroke: `sp-tx-s-${uid}`,
+    rxArea: `sp-rx-a-${uid}`,
+    txArea: `sp-tx-a-${uid}`,
+    glow: `sp-glow-${uid}`,
+    spikeClip: `sp-clip-${uid}`,
+  };
 
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-8 overflow-visible">
-      <path d={rxPath} fill="none" stroke="#2563EB" strokeWidth="1.5" />
-      <path d={txPath} fill="none" stroke="#16A34A" strokeWidth="1.5" />
+    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-9 overflow-visible">
+      <defs>
+        <filter id={ids.glow} x="-15%" y="-40%" width="130%" height="180%">
+          <feGaussianBlur in="SourceGraphic" stdDeviation="2.4" result="blur" />
+          <feMerge>
+            <feMergeNode in="blur" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+        <linearGradient id={ids.rxStroke} gradientUnits="userSpaceOnUse" x1="0" y1={padTop} x2="0" y2={base}>
+          <stop offset="0%" stopColor={rxPeakColor} />
+          <stop offset="55%" stopColor="#2563EB" />
+          <stop offset="100%" stopColor="#1D4ED8" />
+        </linearGradient>
+        <linearGradient id={ids.txStroke} gradientUnits="userSpaceOnUse" x1="0" y1={padTop} x2="0" y2={base}>
+          <stop offset="0%" stopColor={txPeakColor} />
+          <stop offset="55%" stopColor="#10B981" />
+          <stop offset="100%" stopColor="#059669" />
+        </linearGradient>
+        <linearGradient id={ids.rxArea} gradientUnits="userSpaceOnUse" x1="0" y1={padTop} x2="0" y2={base}>
+          <stop offset="0%" stopColor={rxPeakColor} stopOpacity="0.34" />
+          <stop offset="100%" stopColor="#2563EB" stopOpacity="0.01" />
+        </linearGradient>
+        <linearGradient id={ids.txArea} gradientUnits="userSpaceOnUse" x1="0" y1={padTop} x2="0" y2={base}>
+          <stop offset="0%" stopColor={txPeakColor} stopOpacity="0.22" />
+          <stop offset="100%" stopColor="#10B981" stopOpacity="0.01" />
+        </linearGradient>
+        <clipPath id={ids.spikeClip}>
+          <rect x={0} y={0} width={w} height={Math.max(0, spikeCutY)} />
+        </clipPath>
+      </defs>
+
+      <path d={rxCurve.area} fill={`url(#${ids.rxArea})`} />
+      <path d={txCurve.area} fill={`url(#${ids.txArea})`} />
+
+      {hasSpike && (
+        <path
+          d={rxCurve.line}
+          fill="none"
+          stroke={rxPeakColor}
+          strokeWidth="3.5"
+          strokeOpacity="0.58"
+          strokeLinecap="round"
+          clipPath={`url(#${ids.spikeClip})`}
+          filter={`url(#${ids.glow})`}
+        />
+      )}
+
+      <path
+        d={rxCurve.line}
+        fill="none"
+        stroke={`url(#${ids.rxStroke})`}
+        strokeWidth="1.75"
+        strokeLinecap="round"
+      />
+      <path
+        d={txCurve.line}
+        fill="none"
+        stroke={`url(#${ids.txStroke})`}
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+
+      <motion.circle
+        cx={latestRxPt.x}
+        cy={latestRxPt.y}
+        r={2.5}
+        fill={rxPeakColor}
+        animate={{ cx: latestRxPt.x, cy: latestRxPt.y }}
+        transition={{ type: 'spring', stiffness: 240, damping: 24 }}
+      />
     </svg>
   );
 }
@@ -104,8 +226,20 @@ export function BandwidthMonitorView({
   pollIntervalMs,
   onChangeInterval,
   onInterfacesChanged,
+  onOpenQueueManager,
 }: BandwidthMonitorViewProps) {
-  const safeInterfaces = Array.isArray(interfaces) ? interfaces : [];
+  const safeInterfaces = useMemo(() => (Array.isArray(interfaces) ? interfaces : []), [interfaces]);
+  const [linkDetails, setLinkDetails] = useState<RouterInterface[] | null>(null);
+  const [detectingLinks, setDetectingLinks] = useState(false);
+  const [linkCheckedAt, setLinkCheckedAt] = useState<string | null>(null);
+  const [togglingIfaceId, setTogglingIfaceId] = useState<string | null>(null);
+  const [cableTestModal, setCableTestModal] = useState<{
+    iface: RouterInterface;
+    loading: boolean;
+    result: CableTestResult | null;
+    error: string | null;
+  } | null>(null);
+
   const [queues, setQueues] = useState<SimpleQueue[]>([]);
   const [loadingQueues, setLoadingQueues] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -250,6 +384,103 @@ export function BandwidthMonitorView({
     setThresholdsPanelOpen(true);
   };
 
+  const loadLinkStatus = useCallback(async () => {
+    setDetectingLinks(true);
+    try {
+      const res = await mikrotikApi.getInterfacesLinkStatus(sessionId);
+      setLinkDetails(Array.isArray(res.interfaces) ? res.interfaces : null);
+      setLinkCheckedAt(res.checkedAt || new Date().toISOString());
+    } catch {
+      // Fall back to base interface telemetry if ethernet monitor isn't available
+    } finally {
+      setDetectingLinks(false);
+    }
+  }, [sessionId]);
+
+  useEffect(() => {
+    setLinkDetails(null);
+    loadLinkStatus();
+  }, [loadLinkStatus]);
+
+  const displayInterfaces = useMemo<RouterInterface[]>(() => {
+    if (!linkDetails || linkDetails.length === 0) return safeInterfaces;
+    const byName = new Map<string, RouterInterface>();
+    for (const item of linkDetails) {
+      byName.set(item.name, item);
+    }
+    return safeInterfaces.map((live): RouterInterface => {
+      const rich = byName.get(live.name);
+      if (!rich) return live;
+      const resolvedCableStatus: RouterInterface['cableStatus'] = live.disabled
+        ? 'disabled'
+        : rich.cableStatus === 'virtual'
+          ? 'virtual'
+          : live.running
+            ? rich.cableStatus === 'degraded'
+              ? 'degraded'
+              : 'connected'
+            : 'unplugged';
+      return {
+        ...rich,
+        rxByte: live.rxByte,
+        txByte: live.txByte,
+        rxPacket: live.rxPacket,
+        txPacket: live.txPacket,
+        rxBitsPerSecond: live.rxBitsPerSecond,
+        txBitsPerSecond: live.txBitsPerSecond,
+        running: live.running,
+        disabled: live.disabled,
+        cableStatus: resolvedCableStatus,
+      };
+    });
+  }, [safeInterfaces, linkDetails]);
+
+  const linkSummary = useMemo(() => {
+    let connected = 0;
+    let unplugged = 0;
+    let degraded = 0;
+    let disabled = 0;
+    let virtual = 0;
+    for (const iface of displayInterfaces) {
+      if (iface.cableStatus === 'disabled' || iface.disabled) disabled += 1;
+      else if (iface.cableStatus === 'virtual') virtual += 1;
+      else if (iface.cableStatus === 'degraded') degraded += 1;
+      else if (iface.cableStatus === 'connected' || iface.running) connected += 1;
+      else unplugged += 1;
+    }
+    return { connected, unplugged, degraded, disabled, virtual };
+  }, [displayInterfaces]);
+
+  const handleRunCableTest = async (iface: RouterInterface) => {
+    setCableTestModal({ iface, loading: true, result: null, error: null });
+    try {
+      const res = await mikrotikApi.runCableTest(sessionId, iface.name);
+      setCableTestModal({ iface, loading: false, result: res, error: null });
+      loadLinkStatus();
+    } catch (err) {
+      setCableTestModal({
+        iface,
+        loading: false,
+        result: null,
+        error: err instanceof Error ? err.message : 'Cable test failed',
+      });
+    }
+  };
+
+  const handleToggleInterfaceDisabled = async (iface: RouterInterface) => {
+    setTogglingIfaceId(iface.id);
+    setError(null);
+    try {
+      await mikrotikApi.updateInterface(sessionId, iface.id, { disabled: !iface.disabled });
+      onInterfacesChanged();
+      await loadLinkStatus();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to toggle interface state');
+    } finally {
+      setTogglingIfaceId(null);
+    }
+  };
+
   const loadQueues = async () => {
     setLoadingQueues(true);
     try {
@@ -285,6 +516,7 @@ export function BandwidthMonitorView({
       await mikrotikApi.updateInterface(sessionId, editingIface.id, ifaceForm);
       setEditingIface(null);
       onInterfacesChanged();
+      await loadLinkStatus();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update interface');
     } finally {
@@ -773,7 +1005,7 @@ export function BandwidthMonitorView({
               </div>
 
               <div className="mt-2">
-                <MiniSparkline points={pts} />
+                <MiniSparkline points={pts} alertLevel={ev?.level || 'normal'} />
               </div>
 
               <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-2 text-[11px] font-mono tabular-nums">
@@ -812,16 +1044,18 @@ export function BandwidthMonitorView({
                 (ev.rule.rxLimitBps > 0 || ev.rule.txLimitBps > 0) &&
                 !iface.disabled && (
                   <div className="mt-2 space-y-1">
-                    <div className="w-full h-1 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-                      <div
-                        className={`h-full transition-all duration-300 ${
+                    <div className="w-full h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                      <motion.div
+                        className={`h-full w-full origin-left rounded-full ${
                           isExceeded
-                            ? 'bg-red-500'
+                            ? 'bg-gradient-to-r from-red-500 to-rose-400 shadow-[0_0_8px_rgba(239,68,68,0.65)]'
                             : isWarning
-                              ? 'bg-amber-500'
-                              : 'bg-blue-500/70'
+                              ? 'bg-gradient-to-r from-amber-500 to-yellow-400 shadow-[0_0_6px_rgba(245,158,11,0.5)]'
+                              : 'bg-gradient-to-r from-blue-600 to-sky-400'
                         }`}
-                        style={{ width: `${Math.min(100, maxUtilPct)}%` }}
+                        initial={false}
+                        animate={{ scaleX: Math.max(0.02, Math.min(1, maxUtilPct / 100)) }}
+                        transition={{ type: 'spring', stiffness: 180, damping: 24 }}
                       />
                     </div>
                     <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 dark:text-slate-500">
@@ -871,24 +1105,64 @@ export function BandwidthMonitorView({
         height={270}
       />
 
-      {/* Interfaces List (Mobile Cards + Desktop Table) with Edit */}
+      {/* Interfaces Status & Cable Link Diagnostics (Mobile Cards + Desktop Table) */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-            Network Interfaces (All Live Traffic)
-          </h2>
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            Tap to chart · Edit to rename or toggle port
-          </span>
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+              Network Interfaces &amp; Physical Cable Link Status
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-2">
+              <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                {linkSummary.connected} Link Up
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className={linkSummary.unplugged > 0 ? 'text-amber-600 dark:text-amber-400 font-medium' : ''}>
+                {linkSummary.unplugged} Unplugged / No Carrier
+              </span>
+              {linkSummary.degraded > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-red-600 dark:text-red-400 font-medium">
+                    {linkSummary.degraded} Degraded
+                  </span>
+                </>
+              )}
+              <span aria-hidden="true">·</span>
+              <span>{linkSummary.disabled} Disabled</span>
+              <span aria-hidden="true">·</span>
+              <span>{linkSummary.virtual} Virtual/Bridge</span>
+              {linkCheckedAt && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono text-[11px]">
+                    Scanned {new Date(linkCheckedAt).toTimeString().slice(0, 8)}
+                  </span>
+                </>
+              )}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={loadLinkStatus}
+            disabled={detectingLinks}
+            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-950/50 transition-colors whitespace-nowrap disabled:opacity-60"
+          >
+            <Cable className={`w-3.5 h-3.5 ${detectingLinks ? 'animate-pulse' : ''}`} />
+            {detectingLinks ? 'Scanning Links...' : 'Detect Links & Cable'}
+          </button>
         </div>
 
         {/* Mobile Interface Cards */}
         <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
-          {safeInterfaces.map((iface) => {
+          {displayInterfaces.map((iface) => {
             const isSelected = iface.name === selectedInterface;
             const ev = interfaceEvaluations.get(iface.name);
             const isExceeded = ev?.level === 'exceeded';
             const isWarning = ev?.level === 'warning';
+            const errTotal = (iface.rxErrors ?? 0) + (iface.txErrors ?? 0);
+            const dropTotal = (iface.rxDrops ?? 0) + (iface.txDrops ?? 0);
+            const canCableTest = iface.isEthernet || iface.type.toLowerCase() === 'ether';
             return (
               <div
                 key={iface.id}
@@ -905,6 +1179,11 @@ export function BandwidthMonitorView({
                   <div className="min-w-0">
                     <div className="font-semibold text-sm text-slate-900 dark:text-white truncate flex items-center gap-1.5">
                       <span className="truncate">{iface.name}</span>
+                      {detectedWanInterface === iface.name && (
+                        <span className="text-[10px] font-semibold text-blue-600 dark:text-blue-400">
+                          WAN
+                        </span>
+                      )}
                       {isExceeded && (
                         <AlertTriangle className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0 animate-pulse" />
                       )}
@@ -914,28 +1193,29 @@ export function BandwidthMonitorView({
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
                       {iface.type}
+                      {iface.bridge ? ` · Bridge: ${iface.bridge}` : ''}
                       {iface.comment ? ` · ${iface.comment}` : ''}
                     </div>
                     <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5">
                       {iface.macAddress || '--'}
+                      {iface.mtu ? ` · MTU ${iface.actualMtu || iface.mtu}` : ''}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
-                    <span
-                      className={`text-xs font-medium ${
-                        iface.disabled
-                          ? 'text-slate-400'
-                          : iface.running
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-amber-600 dark:text-amber-400'
-                      }`}
-                    >
-                      {iface.disabled ? 'Disabled' : iface.running ? 'Running' : 'No Link'}
-                    </span>
+                  <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                    {canCableTest && (
+                      <button
+                        type="button"
+                        onClick={() => handleRunCableTest(iface)}
+                        className="inline-flex items-center justify-center min-w-[40px] min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30"
+                        title="Run cable & link test"
+                      >
+                        <Cable className="w-4 h-4" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => openThresholdEditorFor(iface.name)}
-                      className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      className="inline-flex items-center justify-center min-w-[40px] min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
                       title="Set threshold limit"
                     >
                       <SlidersHorizontal className="w-4 h-4" />
@@ -943,13 +1223,53 @@ export function BandwidthMonitorView({
                     <button
                       type="button"
                       onClick={() => openEditInterface(iface)}
-                      className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      className="inline-flex items-center justify-center min-w-[40px] min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
                       title="Edit interface"
                     >
                       <Edit3 className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
+
+                {/* Cable Link Telemetry Row */}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1 border-t border-slate-100 dark:border-slate-800/80">
+                  <span
+                    className={`inline-flex items-center gap-1.5 font-medium ${
+                      iface.cableStatus === 'disabled'
+                        ? 'text-slate-400'
+                        : iface.cableStatus === 'connected'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : iface.cableStatus === 'degraded'
+                            ? 'text-red-600 dark:text-red-400'
+                            : iface.cableStatus === 'virtual'
+                              ? 'text-blue-600 dark:text-blue-400'
+                              : 'text-amber-600 dark:text-amber-400'
+                    }`}
+                  >
+                    {iface.cableStatus === 'connected' ? (
+                      <Link2 className="w-3.5 h-3.5" />
+                    ) : iface.cableStatus === 'unplugged' || iface.cableStatus === 'disabled' ? (
+                      <Link2Off className="w-3.5 h-3.5" />
+                    ) : (
+                      <Activity className="w-3.5 h-3.5" />
+                    )}
+                    {iface.cableStatus === 'disabled'
+                      ? 'Port Disabled'
+                      : iface.cableStatus === 'virtual'
+                        ? iface.running
+                          ? 'Virtual Up'
+                          : 'Virtual Standby'
+                        : iface.cableStatus === 'connected'
+                          ? `Cable Linked${iface.speed ? ` · ${iface.speed}` : ''}${iface.fullDuplex ? ' Full' : ''}`
+                          : iface.cableStatus === 'degraded'
+                            ? `Degraded Link${iface.speed ? ` · ${iface.speed}` : ''}${iface.fullDuplex === false ? ' Half-Duplex' : ''}`
+                            : 'Unplugged / No Carrier'}
+                  </span>
+                  <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    Downs {iface.linkDowns} · Err {errTotal} · Drop {dropTotal}
+                  </span>
+                </div>
+
                 <div className="grid grid-cols-2 gap-2 font-mono tabular-nums pt-1 border-t border-slate-100 dark:border-slate-800/80">
                   <div>
                     <span className="text-[11px] text-slate-400 block">Live Rx</span>
@@ -1010,23 +1330,26 @@ export function BandwidthMonitorView({
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-100 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400 bg-slate-50/60 dark:bg-slate-950/40">
-                <th className="py-2.5 px-5">Interface</th>
-                <th className="py-2.5 px-3">MAC Address</th>
-                <th className="py-2.5 px-3">Link State</th>
+                <th className="py-2.5 px-5">Interface &amp; Role</th>
+                <th className="py-2.5 px-3">Cable &amp; Physical Link</th>
+                <th className="py-2.5 px-3">Errors / Downs</th>
                 <th className="py-2.5 px-3 text-right">Live Rx</th>
                 <th className="py-2.5 px-3 text-right">Live Tx</th>
                 <th className="py-2.5 px-3">Threshold Alert</th>
                 <th className="py-2.5 px-3 text-right">Total Rx / Tx</th>
-                <th className="py-2.5 px-5 text-right">Edit</th>
+                <th className="py-2.5 px-5 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-              {safeInterfaces.map((iface) => {
+              {displayInterfaces.map((iface) => {
                 const isSelected = iface.name === selectedInterface;
                 const ev = interfaceEvaluations.get(iface.name);
                 const isExceeded = ev?.level === 'exceeded';
                 const isWarning = ev?.level === 'warning';
                 const maxUtil = ev ? Math.round(Math.max(ev.rxPct, ev.txPct)) : 0;
+                const errTotal = (iface.rxErrors ?? 0) + (iface.txErrors ?? 0);
+                const dropTotal = (iface.rxDrops ?? 0) + (iface.txDrops ?? 0);
+                const canCableTest = iface.isEthernet || iface.type.toLowerCase() === 'ether';
                 return (
                   <tr
                     key={iface.id}
@@ -1047,27 +1370,71 @@ export function BandwidthMonitorView({
                             WAN
                           </span>
                         )}
+                        {iface.bridge && (
+                          <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                            ({iface.bridge})
+                          </span>
+                        )}
                       </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                         {iface.type}
+                        {iface.macAddress ? ` · ${iface.macAddress}` : ''}
                         {iface.comment ? ` · ${iface.comment}` : ''}
                       </div>
                     </td>
-                    <td className="py-3 px-3 font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                      {iface.macAddress || '--'}
-                    </td>
                     <td className="py-3 px-3 whitespace-nowrap">
-                      {iface.disabled ? (
-                        <span className="text-slate-400">Disabled</span>
-                      ) : iface.running ? (
-                        <span className="text-emerald-700 dark:text-emerald-400 font-medium">
-                          Running
-                        </span>
-                      ) : (
-                        <span className="text-amber-600 dark:text-amber-400 font-medium">
-                          No Link
-                        </span>
-                      )}
+                      <div className="flex items-center gap-1.5">
+                        {iface.cableStatus === 'disabled' ? (
+                          <span className="inline-flex items-center gap-1 text-slate-400">
+                            <Link2Off className="w-3.5 h-3.5" />
+                            Disabled
+                          </span>
+                        ) : iface.cableStatus === 'connected' ? (
+                          <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Link OK
+                            {iface.speed ? ` · ${iface.speed}` : ''}
+                            {iface.fullDuplex ? ' Full' : ''}
+                          </span>
+                        ) : iface.cableStatus === 'degraded' ? (
+                          <span className="inline-flex items-center gap-1 text-red-600 dark:text-red-400 font-medium">
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            Degraded
+                            {iface.speed ? ` · ${iface.speed}` : ''}
+                            {iface.fullDuplex === false ? ' Half-Duplex' : ''}
+                          </span>
+                        ) : iface.cableStatus === 'virtual' ? (
+                          <span
+                            className={`inline-flex items-center gap-1 font-medium ${
+                              iface.running
+                                ? 'text-blue-600 dark:text-blue-400'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            <Activity className="w-3.5 h-3.5" />
+                            {iface.running ? 'Virtual Up' : 'Virtual Standby'}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-medium">
+                            <Link2Off className="w-3.5 h-3.5" />
+                            Unplugged / No Link
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
+                        {iface.autoNegotiation ? `Auto-Neg: ${iface.autoNegotiation}` : `MTU ${iface.actualMtu || iface.mtu || 1500}`}
+                        {iface.poeOut && iface.poeOut !== 'off' ? ` · PoE: ${iface.poeOut}` : ''}
+                        {iface.sfpModulePresent ? ` · SFP ${iface.sfpRxPower || ''}` : ''}
+                      </div>
+                    </td>
+                    <td className="py-3 px-3 font-mono tabular-nums whitespace-nowrap">
+                      <div className={errTotal > 0 ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-slate-600 dark:text-slate-300'}>
+                        Err {errTotal} · Drop {dropTotal}
+                      </div>
+                      <div className="text-[11px] text-slate-400 dark:text-slate-500">
+                        Downs: {iface.linkDowns}
+                        {iface.lastLinkUpTime ? ` · Up ${iface.lastLinkUpTime.split(' ').pop()}` : ''}
+                      </div>
                     </td>
                     <td
                       className={`py-3 px-3 text-right font-mono tabular-nums font-medium ${
@@ -1136,17 +1503,42 @@ export function BandwidthMonitorView({
                       {formatBytes(iface.rxByte)} / {formatBytes(iface.txByte)}
                     </td>
                     <td
-                      className="py-3 px-5 text-right"
+                      className="py-3 px-5 text-right whitespace-nowrap"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <button
-                        type="button"
-                        onClick={() => openEditInterface(iface)}
-                        className="p-1.5 rounded-md text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-                        title="Edit interface"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="inline-flex items-center gap-1">
+                        {canCableTest && (
+                          <button
+                            type="button"
+                            onClick={() => handleRunCableTest(iface)}
+                            className="p-1.5 rounded-md text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            title="Run TDR cable link test"
+                          >
+                            <Cable className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={togglingIfaceId === iface.id}
+                          onClick={() => handleToggleInterfaceDisabled(iface)}
+                          className={`p-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 ${
+                            iface.disabled
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-slate-500 hover:text-amber-600 dark:hover:text-amber-400'
+                          }`}
+                          title={iface.disabled ? 'Enable interface' : 'Disable interface'}
+                        >
+                          <Power className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openEditInterface(iface)}
+                          className="p-1.5 rounded-md text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          title="Edit interface"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -1156,22 +1548,34 @@ export function BandwidthMonitorView({
         </div>
       </div>
 
-      {/* Simple Queues (Mobile Cards + Desktop Table) */}
+      {/* Simple Queues Summary + Link to Full Queue Manager */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-              Simple Queues &amp; Rate Shaping
+              Simple Queues &amp; Rate Shaping ({queues.length})
             </h2>
           </div>
-          <button
-            type="button"
-            onClick={openCreateQueue}
-            className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[34px] px-3.5 text-xs font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-700 whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Add Queue
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenQueueManager && (
+              <button
+                type="button"
+                onClick={onOpenQueueManager}
+                className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[34px] px-3.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+              >
+                Full Queue Manager
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={openCreateQueue}
+              className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[34px] px-3.5 text-xs font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-700 whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Queue
+            </button>
+          </div>
         </div>
 
         {/* Mobile Simple Queue Cards */}
@@ -1482,6 +1886,157 @@ export function BandwidthMonitorView({
           </div>
         </div>
       )}
+
+      {/* Cable Link & TDR Diagnostics Modal */}
+      <MotionModal
+        open={Boolean(cableTestModal)}
+        onBackdropClick={() => setCableTestModal(null)}
+        panelClassName="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-2xl sm:rounded-xl overflow-hidden max-h-[92vh] flex flex-col"
+      >
+        {cableTestModal && (
+          <>
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Cable className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                  Cable &amp; Physical Link Diagnostics: {cableTestModal.iface.name}
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Ethernet negotiation, duplex, wire-pair TDR health, and optical/PoE telemetry
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCableTestModal(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4 text-xs">
+              {cableTestModal.loading ? (
+                <div className="py-10 text-center space-y-2 text-slate-500 dark:text-slate-400">
+                  <RefreshCw className="w-5 h-5 mx-auto animate-spin text-blue-600 dark:text-blue-400" />
+                  <div>Running RouterOS cable &amp; physical link diagnostics on {cableTestModal.iface.name}...</div>
+                </div>
+              ) : cableTestModal.error ? (
+                <div className="p-3 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300">
+                  {cableTestModal.error}
+                </div>
+              ) : cableTestModal.result ? (
+                <>
+                  {cableTestModal.result.note && (
+                    <div className="p-3 rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50/80 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300">
+                      {cableTestModal.result.note}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-3 p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800 font-mono tabular-nums">
+                    <div>
+                      <span className="text-[11px] text-slate-400 block">Link Status</span>
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {cableTestModal.result.status}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-slate-400 block">Link Rate / Duplex</span>
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {cableTestModal.result.rate || 'No carrier'}
+                        {cableTestModal.result.fullDuplex !== undefined
+                          ? cableTestModal.result.fullDuplex
+                            ? ' · Full Duplex'
+                            : ' · Half Duplex'
+                          : ''}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-slate-400 block">Auto-Negotiation</span>
+                      <span className="text-slate-700 dark:text-slate-300">
+                        {cableTestModal.result.autoNegotiation || '--'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-slate-400 block">Link Partner Caps</span>
+                      <span className="text-slate-700 dark:text-slate-300 break-words">
+                        {cableTestModal.result.linkPartnerAdvertising || '--'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {cableTestModal.result.pairs.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="font-semibold text-slate-800 dark:text-slate-200">
+                        Copper Wire Pairs (TDR)
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {cableTestModal.result.pairs.map((p) => {
+                          const ok = p.status.toLowerCase().includes('normal');
+                          return (
+                            <div
+                              key={p.pair}
+                              className={`p-2.5 rounded-lg border font-mono ${
+                                ok
+                                  ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20'
+                                  : 'border-amber-200 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/20'
+                              }`}
+                            >
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {p.pair}
+                              </div>
+                              <div className="font-semibold text-slate-900 dark:text-white mt-0.5">
+                                {p.status}
+                                {p.distanceMeters !== undefined ? ` · ${p.distanceMeters}m` : ''}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {cableTestModal.result.sfpModulePresent && (
+                    <div className="p-3 rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/40 dark:bg-blue-950/20 space-y-1 font-mono">
+                      <div className="font-semibold text-blue-800 dark:text-blue-300">
+                        SFP / Optical Transceiver
+                      </div>
+                      <div className="text-slate-700 dark:text-slate-300">
+                        {[
+                          cableTestModal.result.sfpVendorName,
+                          cableTestModal.result.sfpType,
+                          cableTestModal.result.sfpTemperature ? `Temp ${cableTestModal.result.sfpTemperature}` : '',
+                          cableTestModal.result.sfpRxPower ? `Rx ${cableTestModal.result.sfpRxPower}` : '',
+                          cableTestModal.result.sfpTxPower ? `Tx ${cableTestModal.result.sfpTxPower}` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : null}
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => handleRunCableTest(cableTestModal.iface)}
+                  disabled={cableTestModal.loading}
+                  className="min-h-[36px] px-3.5 rounded-lg border border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/40 font-medium disabled:opacity-60"
+                >
+                  Re-run Test
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCableTestModal(null)}
+                  className="min-h-[36px] px-4 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-medium"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+      </MotionModal>
     </div>
   );
 }

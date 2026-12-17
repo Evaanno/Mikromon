@@ -26,7 +26,17 @@ interface DashboardViewProps {
   onToggleResourcesAutoRefresh?: () => void;
   resourceLastUpdated?: string | null;
   onNavigate: (
-    tab: 'users' | 'active' | 'profiles' | 'pppoe' | 'vouchers' | 'reports' | 'bandwidth' | 'network'
+    tab:
+      | 'users'
+      | 'active'
+      | 'profiles'
+      | 'pppoe'
+      | 'ovpn'
+      | 'vouchers'
+      | 'reports'
+      | 'bandwidth'
+      | 'network'
+      | 'pools'
   ) => void;
   onOpenCookies?: () => void;
   detectingWan?: boolean;
@@ -248,6 +258,13 @@ export function DashboardView({
               className="min-h-[36px] text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700"
             >
               IP Bindings / ARP / DHCP
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('pools')}
+              className="min-h-[36px] text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700"
+            >
+              IP Pools &amp; Leases
             </button>
             <button
               type="button"

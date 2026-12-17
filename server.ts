@@ -43,22 +43,39 @@ import {
 import type {
   ActiveSession,
   ArpEntry,
+  CablePairStatus,
+  CableTestResult,
   DhcpLease,
+  DhcpServerInfo,
   GenerateUsersPayload,
   GeneratedVoucherEntry,
   HotspotCookie,
   HotspotProfile,
+  HotspotServerInfo,
   HotspotServerProfile,
   HotspotUser,
   IpBinding,
   IpBindingType,
   IpPool,
+  IpPoolAllocationEntry,
+  IpPoolConsumer,
+  IpPoolRangeSegment,
+  IpPoolTrackerData,
+  OvpnActiveSession,
+  OvpnClientInterface,
+  OvpnOverviewData,
+  OvpnServerBinding,
+  OvpnServerConfig,
+  TrackedIpPool,
   PingDiagnosticResult,
   PingReplyRow,
   PppoeActiveSession,
   PppoeProfile,
   PppoeSecret,
   PppoeServer,
+  QueueTreeEntry,
+  QueueTypeEntry,
+  RouterCertificate,
   RouterInterface,
   RouterLogEntry,
   RouterSession,
@@ -99,23 +116,446 @@ function parseBool(v: unknown): boolean {
   return v === true || v === 'true' || v === 'yes';
 }
 
+function parseRateTokenBps(raw: string): number {
+  const clean = raw.trim().toLowerCase().replace(/bps$/, '');
+  if (!clean) return 0;
+  const match = clean.match(/^(-?\d+(?:\.\d+)?)\s*([kmg])?$/i);
+  if (!match) return 0;
+  const val = Number(match[1]);
+  if (!Number.isFinite(val) || val < 0) return 0;
+  const unit = (match[2] || '').toLowerCase();
+  if (unit === 'k') return Math.round(val * 1_000);
+  if (unit === 'm') return Math.round(val * 1_000_000);
+  if (unit === 'g') return Math.round(val * 1_000_000_000);
+  return Math.round(val);
+}
+
+function parseRouterOsRatePair(raw: unknown): { rxRate: number; txRate: number } {
+  const text = String(raw ?? '').trim();
+  if (!text) return { rxRate: 0, txRate: 0 };
+  const [rxPart = '0', txPart = '0'] = text.split('/');
+  return {
+    rxRate: parseRateTokenBps(rxPart),
+    txRate: parseRateTokenBps(txPart),
+  };
+}
+
+interface ActiveByteSample {
+  bytesIn: number;
+  bytesOut: number;
+  timestamp: number;
+  rxRate: number;
+  txRate: number;
+}
+
+const hotspotActiveRateCache = new Map<string, Map<string, ActiveByteSample>>();
+const pppoeActiveRateCache = new Map<string, Map<string, ActiveByteSample>>();
+const ovpnActiveRateCache = new Map<string, Map<string, ActiveByteSample>>();
+const ovpnBindingRateCache = new Map<string, Map<string, ActiveByteSample>>();
+const ovpnClientRateCache = new Map<string, Map<string, ActiveByteSample>>();
+
+function computeCachedRates(
+  cacheRoot: Map<string, Map<string, ActiveByteSample>>,
+  sessionId: string,
+  items: Array<{
+    cacheKey: string;
+    bytesIn: number;
+    bytesOut: number;
+    directRxBps?: number;
+    directTxBps?: number;
+  }>
+): Map<string, { rxRate: number; txRate: number }> {
+  let sessionCache = cacheRoot.get(sessionId);
+  if (!sessionCache) {
+    sessionCache = new Map<string, ActiveByteSample>();
+    cacheRoot.set(sessionId, sessionCache);
+  }
+  const nowMs = Date.now();
+  const seenKeys = new Set<string>();
+  const out = new Map<string, { rxRate: number; txRate: number }>();
+
+  for (const item of items) {
+    seenKeys.add(item.cacheKey);
+    const prev = sessionCache.get(item.cacheKey);
+    const dt = prev ? (nowMs - prev.timestamp) / 1000 : 0;
+
+    let deltaRx = 0;
+    let deltaTx = 0;
+    if (prev && dt >= 0.25 && dt <= 30) {
+      if (item.bytesIn >= prev.bytesIn) deltaRx = Math.round(((item.bytesIn - prev.bytesIn) * 8) / dt);
+      if (item.bytesOut >= prev.bytesOut) deltaTx = Math.round(((item.bytesOut - prev.bytesOut) * 8) / dt);
+    }
+
+    const dRx = item.directRxBps ?? 0;
+    const dTx = item.directTxBps ?? 0;
+    const rxRate = dRx > 0 ? dRx : prev && dt < 0.25 ? prev.rxRate : deltaRx;
+    const txRate = dTx > 0 ? dTx : prev && dt < 0.25 ? prev.txRate : deltaTx;
+
+    if (!prev || dt >= 0.25) {
+      sessionCache.set(item.cacheKey, {
+        bytesIn: item.bytesIn,
+        bytesOut: item.bytesOut,
+        timestamp: nowMs,
+        rxRate,
+        txRate,
+      });
+    }
+    out.set(item.cacheKey, { rxRate, txRate });
+  }
+
+  for (const existingKey of Array.from(sessionCache.keys())) {
+    if (!seenKeys.has(existingKey)) {
+      sessionCache.delete(existingKey);
+    }
+  }
+  return out;
+}
+
+function mapOvpnServerConfig(row?: Record<string, unknown>): OvpnServerConfig {
+  const r = row || {};
+  const protoRaw = String(r.protocol ?? 'tcp').trim().toLowerCase();
+  const modeRaw = String(r.mode ?? 'ip').trim().toLowerCase();
+  return {
+    enabled: parseBool(r.enabled),
+    port: parseNum(r.port, 1194),
+    mode: modeRaw === 'ethernet' ? 'ethernet' : 'ip',
+    protocol: protoRaw === 'udp' ? 'udp' : 'tcp',
+    defaultProfile: String(r['default-profile'] ?? 'default'),
+    certificate: String(r.certificate ?? 'none'),
+    requireClientCertificate: parseBool(r['require-client-certificate']),
+    auth: String(r.auth ?? 'sha1,md5,sha256,sha512'),
+    cipher: String(r.cipher ?? 'aes128-cbc,aes192-cbc,aes256-cbc,aes128-gcm,aes256-gcm'),
+    netmask: parseNum(r.netmask, 24),
+    macAddress: String(r['mac-address'] ?? ''),
+    keepaliveTimeout: String(r['keepalive-timeout'] ?? '60'),
+    maxMtu: parseNum(r['max-mtu'], 1500),
+    tlsVersion: String(r['tls-version'] ?? 'any'),
+    redirectGateway: String(r['redirect-gateway'] ?? 'disabled'),
+    pushRoutes: String(r['push-routes'] ?? ''),
+    dnsServer: String(r['dns-server'] ?? ''),
+  };
+}
+
+function buildQueueLookup(queueRows: Array<Record<string, unknown>>) {
+  const byName = new Map<string, Record<string, unknown>>();
+  const byIp = new Map<string, Record<string, unknown>>();
+  for (const qr of queueRows) {
+    if (parseBool(qr.disabled)) continue;
+    const qName = String(qr.name ?? '').trim().toLowerCase();
+    if (qName) byName.set(qName, qr);
+    const rawTarget = String(qr.target ?? '').trim();
+    if (rawTarget) {
+      for (const part of rawTarget.split(',')) {
+        const ipOnly = part.trim().replace(/\/32$/, '');
+        if (ipOnly && !ipOnly.includes('/')) {
+          byIp.set(ipOnly, qr);
+        }
+      }
+    }
+  }
+  return { byName, byIp };
+}
+
+function routerOsCipherToOpenVpn(cipherList: string): string {
+  const first = cipherList
+    .split(',')
+    .map((c) => c.trim().toLowerCase())
+    .find(Boolean);
+  if (!first) return 'AES-256-GCM';
+  if (first.includes('aes256-gcm')) return 'AES-256-GCM';
+  if (first.includes('aes192-gcm')) return 'AES-192-GCM';
+  if (first.includes('aes128-gcm')) return 'AES-128-GCM';
+  if (first.includes('aes256')) return 'AES-256-CBC';
+  if (first.includes('aes192')) return 'AES-192-CBC';
+  if (first.includes('aes128')) return 'AES-128-CBC';
+  if (first.includes('blowfish')) return 'BF-CBC';
+  return 'AES-256-CBC';
+}
+
+function routerOsAuthToOpenVpn(authList: string): string {
+  const tokens = authList
+    .split(',')
+    .map((a) => a.trim().toLowerCase())
+    .filter(Boolean);
+  if (tokens.includes('sha256')) return 'SHA256';
+  if (tokens.includes('sha512')) return 'SHA512';
+  if (tokens.includes('sha1')) return 'SHA1';
+  if (tokens.includes('md5')) return 'MD5';
+  return 'SHA256';
+}
+
+function sanitizeOvpnDirectiveLine(val: unknown): string {
+  return String(val ?? '')
+    .replace(/[\r\n\0]/g, ' ')
+    .trim();
+}
+
+function isPhysicalInterfaceType(type: string): boolean {
+  const lower = type.trim().toLowerCase();
+  return (
+    lower === 'ether' ||
+    lower === 'sfp' ||
+    lower === 'sfp-sfpplus' ||
+    lower.startsWith('wlan') ||
+    lower.startsWith('wifi') ||
+    lower === 'lte'
+  );
+}
+
 function mapRouterOSInterfaces(rows: Array<Record<string, unknown>>): RouterInterface[] {
-  return rows.map((r, idx) => ({
-    id: String(r['.id'] ?? r.id ?? `*i${idx}`),
-    name: String(r.name ?? `ether${idx + 1}`),
-    type: String(r.type ?? 'ether'),
-    macAddress: String(r['mac-address'] ?? r.macAddress ?? ''),
-    running: parseBool(r.running),
+  return rows.map((r, idx) => {
+    const type = String(r.type ?? 'ether');
+    const running = parseBool(r.running);
+    const disabled = parseBool(r.disabled);
+    const rxErrors = parseNum(r['rx-error'] ?? r['rx-errors']);
+    const txErrors = parseNum(r['tx-error'] ?? r['tx-errors']);
+    const rxDrops = parseNum(r['rx-drop'] ?? r['rx-drops']);
+    const txDrops = parseNum(r['tx-drop'] ?? r['tx-drops']);
+    const isEthernet = type.toLowerCase() === 'ether';
+
+    let cableStatus: RouterInterface['cableStatus'];
+    if (disabled) {
+      cableStatus = 'disabled';
+    } else if (!isPhysicalInterfaceType(type)) {
+      cableStatus = 'virtual';
+    } else if (running) {
+      cableStatus = rxErrors + txErrors > 100 ? 'degraded' : 'connected';
+    } else {
+      cableStatus = 'unplugged';
+    }
+
+    return {
+      id: String(r['.id'] ?? r.id ?? `*i${idx}`),
+      name: String(r.name ?? `ether${idx + 1}`),
+      defaultName: String(r['default-name'] ?? '').trim() || undefined,
+      type,
+      macAddress: String(r['mac-address'] ?? r.macAddress ?? ''),
+      running,
+      disabled,
+      slave: parseBool(r.slave),
+      mtu: parseNum(r.mtu, 0) || undefined,
+      actualMtu: parseNum(r['actual-mtu'], 0) || undefined,
+      l2mtu: parseNum(r.l2mtu, 0) || undefined,
+      comment: String(r.comment ?? ''),
+      rxByte: parseNum(r['rx-byte']),
+      txByte: parseNum(r['tx-byte']),
+      rxPacket: parseNum(r['rx-packet']),
+      txPacket: parseNum(r['tx-packet']),
+      rxBitsPerSecond: parseNum(r['rx-bits-per-second']),
+      txBitsPerSecond: parseNum(r['tx-bits-per-second']),
+      rxErrors,
+      txErrors,
+      rxDrops,
+      txDrops,
+      linkDowns: parseNum(r['link-downs']),
+      lastLinkUpTime: String(r['last-link-up-time'] ?? '').trim() || undefined,
+      lastLinkDownTime: String(r['last-link-down-time'] ?? '').trim() || undefined,
+      isEthernet,
+      linkStatus: disabled ? 'disabled' : running ? 'link-ok' : 'no-link',
+      cableStatus,
+    };
+  });
+}
+
+function parseCablePairs(raw: string): CablePairStatus[] {
+  const cleaned = raw.trim();
+  if (!cleaned) return [];
+  const pairLabels = ['Pair A (1-2)', 'Pair B (3-6)', 'Pair C (4-5)', 'Pair D (7-8)'];
+  return cleaned
+    .split(',')
+    .map((token, idx) => {
+      const part = token.trim();
+      const [rawStatus, rawDist] = part.split(':').map((s) => s.trim());
+      const distMatch = rawDist ? rawDist.match(/(\d+(?:\.\d+)?)/) : null;
+      return {
+        pair: pairLabels[idx] || `Pair ${idx + 1}`,
+        status: rawStatus || 'unknown',
+        distanceMeters: distMatch ? Number(distMatch[1]) : undefined,
+      };
+    })
+    .filter((p) => p.status && p.status !== 'undefined');
+}
+
+function validateInterfaceTargetName(raw: unknown): string {
+  const name = String(raw || '').trim();
+  if (!name || !/^[a-zA-Z0-9 ._:<>/-]{1,80}$/.test(name)) {
+    throw new Error('Invalid interface name.');
+  }
+  return name;
+}
+
+function mergeInterfaceLinkDetails(
+  interfaces: RouterInterface[],
+  etherRows: Array<Record<string, unknown>>,
+  monitorRows: Array<Record<string, unknown>>,
+  bridgePortRows: Array<Record<string, unknown>>
+): RouterInterface[] {
+  const etherByName = new Map<string, Record<string, unknown>>();
+  for (const row of etherRows) {
+    const name = String(row.name ?? '').trim();
+    if (name) etherByName.set(name, row);
+  }
+  const monitorByName = new Map<string, Record<string, unknown>>();
+  for (const row of monitorRows) {
+    const name = String(row.name ?? row.interface ?? '').trim();
+    if (name) monitorByName.set(name, row);
+  }
+  const bridgeByIface = new Map<string, string>();
+  for (const row of bridgePortRows) {
+    const ifaceName = String(row.interface ?? '').trim();
+    const bridgeName = String(row.bridge ?? '').trim();
+    if (ifaceName && bridgeName) bridgeByIface.set(ifaceName, bridgeName);
+  }
+
+  return interfaces.map((item) => {
+    const eth = etherByName.get(item.name);
+    const mon = monitorByName.get(item.name);
+    const bridge = bridgeByIface.get(item.name);
+    const isEther = item.isEthernet || Boolean(eth);
+
+    const rawLinkStatus = String(
+      mon?.status ?? (item.disabled ? 'disabled' : item.running ? 'link-ok' : 'no-link')
+    ).trim();
+    const speed = String(mon?.rate ?? eth?.speed ?? '').trim() || undefined;
+    const fullDuplex =
+      mon?.['full-duplex'] !== undefined
+        ? parseBool(mon['full-duplex'])
+        : eth?.['full-duplex'] !== undefined
+          ? parseBool(eth['full-duplex'])
+          : undefined;
+    const autoNegotiation =
+      String(mon?.['auto-negotiation'] ?? (eth?.['auto-negotiation'] !== undefined ? (parseBool(eth['auto-negotiation']) ? 'enabled' : 'disabled') : '')).trim() ||
+      undefined;
+    const advertising = String(mon?.advertising ?? '').trim() || undefined;
+    const linkPartnerAdvertising =
+      String(mon?.['link-partner-advertising'] ?? '').trim() || undefined;
+    const poeOut = String(eth?.['poe-out'] ?? '').trim() || undefined;
+
+    const sfpModulePresent =
+      mon?.['sfp-module-present'] !== undefined
+        ? parseBool(mon['sfp-module-present'])
+        : undefined;
+    const sfpType = String(mon?.['sfp-type'] ?? '').trim() || undefined;
+    const sfpVendorName = String(mon?.['sfp-vendor-name'] ?? '').trim() || undefined;
+    const sfpTemperature = String(mon?.['sfp-temperature'] ?? '').trim() || undefined;
+    const sfpRxPower = String(mon?.['sfp-rx-power'] ?? '').trim() || undefined;
+    const sfpTxPower = String(mon?.['sfp-tx-power'] ?? '').trim() || undefined;
+
+    const errCount = (item.rxErrors ?? 0) + (item.txErrors ?? 0);
+    let cableStatus = item.cableStatus;
+    if (item.disabled || rawLinkStatus === 'disabled') {
+      cableStatus = 'disabled';
+    } else if (!isPhysicalInterfaceType(item.type) && !eth) {
+      cableStatus = 'virtual';
+    } else if (rawLinkStatus === 'link-ok' || item.running) {
+      if (fullDuplex === false || errCount > 100) {
+        cableStatus = 'degraded';
+      } else {
+        cableStatus = 'connected';
+      }
+    } else {
+      cableStatus = 'unplugged';
+    }
+
+    return {
+      ...item,
+      isEthernet: isEther,
+      bridge: bridge || item.bridge,
+      linkStatus: rawLinkStatus,
+      cableStatus,
+      speed,
+      fullDuplex,
+      autoNegotiation,
+      advertising,
+      linkPartnerAdvertising,
+      poeOut,
+      sfpModulePresent,
+      sfpType,
+      sfpVendorName,
+      sfpTemperature,
+      sfpRxPower,
+      sfpTxPower,
+    };
+  });
+}
+
+function mapSimpleQueueRow(r: Record<string, unknown>, idx: number): SimpleQueue {
+  const rateRaw = String(r.rate ?? '0/0');
+  const parsedRate = parseRouterOsRatePair(rateRaw);
+  return {
+    id: String(r['.id'] ?? idx),
+    name: String(r.name ?? ''),
+    target: String(r.target ?? ''),
+    dst: String(r.dst ?? '').trim() || undefined,
+    parent: String(r.parent ?? 'none').trim() || 'none',
+    maxLimit: String(r['max-limit'] ?? '0/0'),
+    burstLimit: String(r['burst-limit'] ?? '0/0'),
+    burstThreshold: String(r['burst-threshold'] ?? '0/0'),
+    burstTime: String(r['burst-time'] ?? '0s/0s'),
+    limitAt: String(r['limit-at'] ?? '0/0'),
+    priority: String(r.priority ?? '8/8'),
+    queueType: String(r.queue ?? 'default-small/default-small'),
+    packetMarks: String(r['packet-marks'] ?? '').trim() || undefined,
+    time: String(r.time ?? '').trim() || undefined,
+    rate: rateRaw,
+    rxRateBps: parsedRate.rxRate,
+    txRateBps: parsedRate.txRate,
+    bytes: String(r.bytes ?? '0/0'),
+    packets: String(r.packets ?? '0/0'),
+    queuedBytes: String(r['queued-bytes'] ?? '0/0'),
+    dropped: String(r.dropped ?? '0/0'),
+    dynamic: parseBool(r.dynamic),
+    invalid: parseBool(r.invalid),
     disabled: parseBool(r.disabled),
     comment: String(r.comment ?? ''),
-    rxByte: parseNum(r['rx-byte']),
-    txByte: parseNum(r['tx-byte']),
-    rxPacket: parseNum(r['rx-packet']),
-    txPacket: parseNum(r['tx-packet']),
-    rxBitsPerSecond: parseNum(r['rx-bits-per-second']),
-    txBitsPerSecond: parseNum(r['tx-bits-per-second']),
-    linkDowns: parseNum(r['link-downs']),
-  }));
+  };
+}
+
+function mapQueueTreeRow(r: Record<string, unknown>, idx: number): QueueTreeEntry {
+  const rateRaw = String(r.rate ?? '0');
+  return {
+    id: String(r['.id'] ?? idx),
+    name: String(r.name ?? ''),
+    parent: String(r.parent ?? 'global'),
+    packetMark: String(r['packet-mark'] ?? ''),
+    queueType: String(r.queue ?? 'default-small'),
+    priority: parseNum(r.priority, 8),
+    limitAt: String(r['limit-at'] ?? '0'),
+    maxLimit: String(r['max-limit'] ?? '0'),
+    burstLimit: String(r['burst-limit'] ?? '0'),
+    burstThreshold: String(r['burst-threshold'] ?? '0'),
+    burstTime: String(r['burst-time'] ?? '0s'),
+    rate: rateRaw,
+    rateBps: parseRateTokenBps(rateRaw),
+    bytes: String(r.bytes ?? '0'),
+    packets: String(r.packets ?? '0'),
+    queuedBytes: String(r['queued-bytes'] ?? '0'),
+    dropped: String(r.dropped ?? '0'),
+    invalid: parseBool(r.invalid),
+    disabled: parseBool(r.disabled),
+    comment: String(r.comment ?? ''),
+  };
+}
+
+function mapQueueTypeRow(r: Record<string, unknown>, idx: number): QueueTypeEntry {
+  const name = String(r.name ?? '');
+  return {
+    id: String(r['.id'] ?? idx),
+    name,
+    kind: String(r.kind ?? 'pfifo'),
+    pcqRate: String(r['pcq-rate'] ?? '').trim() || undefined,
+    pcqLimit: String(r['pcq-limit'] ?? '').trim() || undefined,
+    pcqTotalLimit: String(r['pcq-total-limit'] ?? '').trim() || undefined,
+    pcqClassifier: String(r['pcq-classifier'] ?? '').trim() || undefined,
+    pcqBurstRate: String(r['pcq-burst-rate'] ?? '').trim() || undefined,
+    pcqBurstThreshold: String(r['pcq-burst-threshold'] ?? '').trim() || undefined,
+    pcqBurstTime: String(r['pcq-burst-time'] ?? '').trim() || undefined,
+    pfifoLimit: String(r['pfifo-limit'] ?? '').trim() || undefined,
+    bfifoLimit: String(r['bfifo-limit'] ?? '').trim() || undefined,
+    sfqPerturb: String(r['sfq-perturb'] ?? '').trim() || undefined,
+    sfqAllot: String(r['sfq-allot'] ?? '').trim() || undefined,
+    isDefault: parseBool(r.default),
+  };
 }
 
 function mapSystemResource(
@@ -699,7 +1139,14 @@ function mergeGeneratedAndUsed(
 }
 
 async function fetchLiveReports(
-  s: StoredSession
+  s: StoredSession,
+  prefetched?: {
+    scriptRows: Array<Record<string, unknown>>;
+    userRows: Array<Record<string, unknown>>;
+    profileRows: Array<Record<string, unknown>>;
+    activeRows: Array<Record<string, unknown>>;
+    schedRows: Array<Record<string, unknown>>;
+  }
 ): Promise<{ reports: SalesReportEntry[]; generatedVouchers: GeneratedVoucherEntry[] }> {
   const localReports = getSessionReports(s.id);
   const localGenerated = getGeneratedVouchers(s.id);
@@ -708,21 +1155,31 @@ async function fetchLiveReports(
   const fallbackTime = formatLocalTime(now);
 
   try {
-    const params = getConnParams(s);
-    const [scriptSettled, userSettled, profileSettled, activeSettled, schedSettled] =
-      await runRouterOSBatch(params, [
-        { path: '/system/script/print' },
-        { path: '/ip/hotspot/user/print' },
-        { path: '/ip/hotspot/user/profile/print' },
-        { path: '/ip/hotspot/active/print' },
-        { path: '/system/scheduler/print' },
-      ]);
+    let scriptRows: Array<Record<string, unknown>>;
+    let userRows: Array<Record<string, unknown>>;
+    let profileRows: Array<Record<string, unknown>>;
+    let activeRows: Array<Record<string, unknown>>;
+    let schedRows: Array<Record<string, unknown>>;
 
-    const scriptRows = scriptSettled.status === 'fulfilled' ? scriptSettled.value : [];
-    const userRows = userSettled.status === 'fulfilled' ? userSettled.value : [];
-    const profileRows = profileSettled.status === 'fulfilled' ? profileSettled.value : [];
-    const activeRows = activeSettled.status === 'fulfilled' ? activeSettled.value : [];
-    const schedRows = schedSettled.status === 'fulfilled' ? schedSettled.value : [];
+    if (prefetched) {
+      ({ scriptRows, userRows, profileRows, activeRows, schedRows } = prefetched);
+    } else {
+      const params = getConnParams(s);
+      const [scriptSettled, userSettled, profileSettled, activeSettled, schedSettled] =
+        await runRouterOSBatch(params, [
+          { path: '/system/script/print' },
+          { path: '/ip/hotspot/user/print' },
+          { path: '/ip/hotspot/user/profile/print' },
+          { path: '/ip/hotspot/active/print' },
+          { path: '/system/scheduler/print' },
+        ]);
+
+      scriptRows = scriptSettled.status === 'fulfilled' ? scriptSettled.value : [];
+      userRows = userSettled.status === 'fulfilled' ? userSettled.value : [];
+      profileRows = profileSettled.status === 'fulfilled' ? profileSettled.value : [];
+      activeRows = activeSettled.status === 'fulfilled' ? activeSettled.value : [];
+      schedRows = schedSettled.status === 'fulfilled' ? schedSettled.value : [];
+    }
 
     const profiles = mapRouterOSProfiles(profileRows);
     const profileMap = new Map<string, HotspotProfile>();
@@ -1951,6 +2408,8 @@ async function startServer() {
         pppoeClientSettled,
         listMemberSettled,
         healthSettled,
+        scriptSettled,
+        schedSettled,
       ] = await runRouterOSBatch(params, [
         { path: '/system/resource/print' },
         { path: '/system/identity/print' },
@@ -1970,6 +2429,8 @@ async function startServer() {
         { path: '/interface/pppoe-client/print' },
         { path: '/interface/list/member/print' },
         { path: '/system/health/print' },
+        { path: '/system/script/print' },
+        { path: '/system/scheduler/print' },
       ]);
 
       if (resSettled.status === 'rejected') {
@@ -1978,6 +2439,8 @@ async function startServer() {
 
       const resRows = resSettled.value;
       const healthRows = healthSettled.status === 'fulfilled' ? healthSettled.value : [];
+      const scriptRows = scriptSettled.status === 'fulfilled' ? scriptSettled.value : [];
+      const schedRows = schedSettled.status === 'fulfilled' ? schedSettled.value : [];
       const idRows = idSettled.status === 'fulfilled' ? idSettled.value : [];
       const ifaceRows = ifaceSettled.status === 'fulfilled' ? ifaceSettled.value : [];
       const userRows = userSettled.status === 'fulfilled' ? userSettled.value : [];
@@ -2005,7 +2468,13 @@ async function startServer() {
       });
       const ifaceNames = new Set(mappedInterfaces.map((i) => i.name));
 
-      const { reports, generatedVouchers } = await fetchLiveReports(s);
+      const { reports, generatedVouchers } = await fetchLiveReports(s, {
+        scriptRows,
+        userRows,
+        profileRows,
+        activeRows,
+        schedRows,
+      });
       const { todayRevenue, monthRevenue, generatedRevenue, generatedCount } =
         summarizeSalesReports(reports, generatedVouchers);
 
@@ -2098,6 +2567,9 @@ async function startServer() {
     }
   });
 
+  // Track routers that require single-interface /interface/monitor-traffic calls
+  const multiMonitorUnsupported = new Set<string>();
+
   // Real-time traffic polling endpoint (all interfaces + selected chart sample, v5/v6/v7 safe)
   app.get('/api/router/:sessionId/traffic', async (req, res) => {
     try {
@@ -2138,13 +2610,8 @@ async function startServer() {
       ).slice(0, 12);
 
       let monitorRows: Array<Record<string, unknown>> = [];
-      try {
-        monitorRows = await runRouterOSCommand(params, '/interface/monitor-traffic', {
-          interface: targetList.join(','),
-          once: '',
-        });
-      } catch {
-        // Legacy RouterOS v5/early v6 only accepts a single interface per monitor-traffic call
+      const sessionMonitorKey = `${s.id}:${s.host}:${s.port}:${s.mode}`;
+      const runSingleBatchFallback = async () => {
         const batchResults = await runRouterOSBatch(
           params,
           targetList.slice(0, 8).map((name) => ({
@@ -2160,6 +2627,21 @@ async function startServer() {
             });
           }
         });
+      };
+
+      if (multiMonitorUnsupported.has(sessionMonitorKey)) {
+        await runSingleBatchFallback();
+      } else {
+        try {
+          monitorRows = await runRouterOSCommand(params, '/interface/monitor-traffic', {
+            interface: targetList.join(','),
+            once: '',
+          });
+        } catch {
+          // Legacy RouterOS v5/early v6 only accepts a single interface per monitor-traffic call
+          multiMonitorUnsupported.add(sessionMonitorKey);
+          await runSingleBatchFallback();
+        }
       }
 
       const byName = new Map<string, Record<string, unknown>>();
@@ -2205,6 +2687,142 @@ async function startServer() {
     }
   });
 
+  app.get('/api/router/:sessionId/interfaces/link-status', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const params = getConnParams(s);
+      const [ifaceSettled, etherSettled, bridgePortSettled] = await runRouterOSBatch(params, [
+        { path: '/interface/print' },
+        { path: '/interface/ethernet/print' },
+        { path: '/interface/bridge/port/print' },
+      ]);
+      if (ifaceSettled.status === 'rejected') {
+        throw ifaceSettled.reason;
+      }
+
+      const baseInterfaces = mapRouterOSInterfaces(ifaceSettled.value);
+      const etherRows = etherSettled.status === 'fulfilled' ? etherSettled.value : [];
+      const bridgePortRows = bridgePortSettled.status === 'fulfilled' ? bridgePortSettled.value : [];
+
+      const etherNames = Array.from(
+        new Set(
+          [
+            ...etherRows.map((r) => String(r.name ?? '').trim()),
+            ...baseInterfaces.filter((i) => i.isEthernet).map((i) => i.name),
+          ].filter(Boolean)
+        )
+      ).slice(0, 24);
+
+      let monitorRows: Array<Record<string, unknown>> = [];
+      if (etherNames.length > 0) {
+        try {
+          monitorRows = await runRouterOSCommand(params, '/interface/ethernet/monitor', {
+            numbers: etherNames.join(','),
+            once: '',
+          });
+        } catch {
+          const singleResults = await runRouterOSBatch(
+            params,
+            etherNames.map((name) => ({
+              path: '/interface/ethernet/monitor',
+              args: { numbers: name, once: '' },
+            }))
+          );
+          for (const settled of singleResults) {
+            if (settled.status === 'fulfilled' && Array.isArray(settled.value)) {
+              monitorRows.push(...settled.value);
+            }
+          }
+        }
+      }
+
+      const interfaces = mergeInterfaceLinkDetails(
+        baseInterfaces,
+        etherRows,
+        monitorRows,
+        bridgePortRows
+      );
+      res.json({ interfaces, checkedAt: new Date().toISOString() });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to inspect interface cable link status',
+      });
+    }
+  });
+
+  app.post('/api/router/:sessionId/interfaces/cable-test', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const params = getConnParams(s);
+      const interfaceName = validateInterfaceTargetName(req.body?.interfaceName);
+
+      // Always inspect live ethernet monitor alongside TDR cable-test
+      let monitorRow: Record<string, unknown> = {};
+      try {
+        const monRows = await runRouterOSCommand(params, '/interface/ethernet/monitor', {
+          numbers: interfaceName,
+          once: '',
+        });
+        monitorRow = monRows[0] || {};
+      } catch {
+        // Non-ethernet/virtual ports don't expose ethernet/monitor
+      }
+
+      let testRow: Record<string, unknown> | null = null;
+      let cableTestError: string | null = null;
+      try {
+        const rows = await runRouterOSCommand(
+          params,
+          '/interface/ethernet/cable-test',
+          { numbers: interfaceName, once: '' },
+          15000
+        );
+        testRow = rows[0] || null;
+      } catch (err) {
+        cableTestError = err instanceof Error ? err.message : 'Cable test unavailable';
+      }
+
+      const cablePairsRaw = String(testRow?.['cable-pairs'] ?? '').trim();
+      const supported = Boolean(testRow) && !cableTestError;
+      const status =
+        String(testRow?.status ?? monitorRow.status ?? (supported ? 'unknown' : 'unsupported')).trim();
+
+      const result: CableTestResult = {
+        interfaceName,
+        supported,
+        status,
+        cablePairsRaw,
+        pairs: parseCablePairs(cablePairsRaw),
+        rate: String(monitorRow.rate ?? '').trim() || undefined,
+        fullDuplex:
+          monitorRow['full-duplex'] !== undefined
+            ? parseBool(monitorRow['full-duplex'])
+            : undefined,
+        autoNegotiation: String(monitorRow['auto-negotiation'] ?? '').trim() || undefined,
+        linkPartnerAdvertising:
+          String(monitorRow['link-partner-advertising'] ?? '').trim() || undefined,
+        sfpModulePresent:
+          monitorRow['sfp-module-present'] !== undefined
+            ? parseBool(monitorRow['sfp-module-present'])
+            : undefined,
+        sfpType: String(monitorRow['sfp-type'] ?? '').trim() || undefined,
+        sfpVendorName: String(monitorRow['sfp-vendor-name'] ?? '').trim() || undefined,
+        sfpTemperature: String(monitorRow['sfp-temperature'] ?? '').trim() || undefined,
+        sfpRxPower: String(monitorRow['sfp-rx-power'] ?? '').trim() || undefined,
+        sfpTxPower: String(monitorRow['sfp-tx-power'] ?? '').trim() || undefined,
+        checkedAt: new Date().toISOString(),
+        note: cableTestError
+          ? `Hardware TDR cable-test not supported on ${interfaceName} (${cableTestError}). Showing live link monitor telemetry.`
+          : undefined,
+      };
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to run cable test',
+      });
+    }
+  });
+
   app.patch('/api/router/:sessionId/interfaces/:id', async (req, res) => {
     try {
       const s = getStoredSession(req.params.sessionId);
@@ -2220,25 +2838,35 @@ async function startServer() {
     }
   });
 
+  // Full Queue Management (Simple Queues, Queue Tree, Queue Types)
   app.get('/api/router/:sessionId/queues', async (req, res) => {
     try {
       const s = getStoredSession(req.params.sessionId);
       const rows = await runRouterOSCommand(getConnParams(s), '/queue/simple/print');
-      const queues: SimpleQueue[] = rows.map((r, idx) => ({
-        id: String(r['.id'] ?? idx),
-        name: String(r.name ?? ''),
-        target: String(r.target ?? ''),
-        maxLimit: String(r['max-limit'] ?? '0/0'),
-        burstLimit: String(r['burst-limit'] ?? '0/0'),
-        rate: String(r.rate ?? '0/0'),
-        bytes: String(r.bytes ?? '0/0'),
-        packets: String(r.packets ?? '0/0'),
-        disabled: parseBool(r.disabled),
-        comment: String(r.comment ?? ''),
-      }));
-      res.json({ queues });
+      res.json({ queues: rows.map(mapSimpleQueueRow) });
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to list queues' });
+    }
+  });
+
+  app.get('/api/router/:sessionId/queues/full', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const [simpleSettled, treeSettled, typeSettled] = await runRouterOSBatch(getConnParams(s), [
+        { path: '/queue/simple/print' },
+        { path: '/queue/tree/print' },
+        { path: '/queue/type/print' },
+      ]);
+      if (simpleSettled.status === 'rejected') {
+        throw simpleSettled.reason;
+      }
+      res.json({
+        simpleQueues: simpleSettled.value.map(mapSimpleQueueRow),
+        queueTrees: treeSettled.status === 'fulfilled' ? treeSettled.value.map(mapQueueTreeRow) : [],
+        queueTypes: typeSettled.status === 'fulfilled' ? typeSettled.value.map(mapQueueTypeRow) : [],
+      });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to fetch queues' });
     }
   });
 
@@ -2246,17 +2874,45 @@ async function startServer() {
     try {
       const s = getStoredSession(req.params.sessionId);
       const b = req.body || {};
-      if (!String(b.name || '').trim()) {
+      const name = String(b.name || '').trim();
+      if (!name) {
         res.status(400).json({ error: 'Queue name is required.' });
         return;
       }
       const args: Record<string, string> = {
-        name: String(b.name).trim(),
+        name,
         target: String(b.target || '0.0.0.0/0').trim(),
         'max-limit': String(b.maxLimit || '10M/10M').trim(),
       };
-      if (b.burstLimit) args['burst-limit'] = String(b.burstLimit).trim();
-      if (b.comment) args.comment = String(b.comment).trim();
+      if (b.dst && String(b.dst).trim()) args.dst = String(b.dst).trim();
+      if (b.parent && String(b.parent).trim() && b.parent !== 'none') {
+        args.parent = String(b.parent).trim();
+      }
+      if (b.burstLimit && String(b.burstLimit).trim()) {
+        args['burst-limit'] = String(b.burstLimit).trim();
+      }
+      if (b.burstThreshold && String(b.burstThreshold).trim()) {
+        args['burst-threshold'] = String(b.burstThreshold).trim();
+      }
+      if (b.burstTime && String(b.burstTime).trim()) {
+        args['burst-time'] = String(b.burstTime).trim();
+      }
+      if (b.limitAt && String(b.limitAt).trim()) {
+        args['limit-at'] = String(b.limitAt).trim();
+      }
+      if (b.priority && String(b.priority).trim()) {
+        args.priority = String(b.priority).trim();
+      }
+      if (b.queueType && String(b.queueType).trim()) {
+        args.queue = String(b.queueType).trim();
+      }
+      if (b.packetMarks && String(b.packetMarks).trim()) {
+        args['packet-marks'] = String(b.packetMarks).trim();
+      }
+      if (typeof b.disabled === 'boolean') {
+        args.disabled = b.disabled ? 'yes' : 'no';
+      }
+      if (b.comment && String(b.comment).trim()) args.comment = String(b.comment).trim();
       await runRouterOSCommand(getConnParams(s), '/queue/simple/add', args);
       res.status(201).json({ ok: true });
     } catch (err) {
@@ -2269,10 +2925,20 @@ async function startServer() {
       const s = getStoredSession(req.params.sessionId);
       const b = req.body || {};
       const args: Record<string, string> = { '.id': req.params.id };
-      if (typeof b.name === 'string') args.name = b.name.trim();
-      if (typeof b.target === 'string') args.target = b.target.trim();
+      if (typeof b.name === 'string' && b.name.trim()) args.name = b.name.trim();
+      if (typeof b.target === 'string' && b.target.trim()) args.target = b.target.trim();
+      if (typeof b.dst === 'string') args.dst = b.dst.trim();
+      if (typeof b.parent === 'string') args.parent = b.parent.trim() || 'none';
       if (typeof b.maxLimit === 'string') args['max-limit'] = b.maxLimit.trim();
-      if (typeof b.burstLimit === 'string') args['burst-limit'] = b.burstLimit.trim();
+      if (typeof b.burstLimit === 'string') args['burst-limit'] = b.burstLimit.trim() || '0/0';
+      if (typeof b.burstThreshold === 'string') {
+        args['burst-threshold'] = b.burstThreshold.trim() || '0/0';
+      }
+      if (typeof b.burstTime === 'string') args['burst-time'] = b.burstTime.trim() || '0s/0s';
+      if (typeof b.limitAt === 'string') args['limit-at'] = b.limitAt.trim() || '0/0';
+      if (typeof b.priority === 'string' && b.priority.trim()) args.priority = b.priority.trim();
+      if (typeof b.queueType === 'string' && b.queueType.trim()) args.queue = b.queueType.trim();
+      if (typeof b.packetMarks === 'string') args['packet-marks'] = b.packetMarks.trim();
       if (typeof b.comment === 'string') args.comment = b.comment.trim();
       if (typeof b.disabled === 'boolean') args.disabled = b.disabled ? 'yes' : 'no';
       await runRouterOSCommand(getConnParams(s), '/queue/simple/set', args);
@@ -2289,6 +2955,220 @@ async function startServer() {
       res.json({ ok: true });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to delete queue' });
+    }
+  });
+
+  app.post('/api/router/:sessionId/queues/:id/move', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const destination = String(req.body?.destination || '').trim();
+      if (!destination) {
+        res.status(400).json({ error: 'Target queue destination is required.' });
+        return;
+      }
+      await runRouterOSCommand(getConnParams(s), '/queue/simple/move', {
+        numbers: req.params.id,
+        destination,
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to reorder queue' });
+    }
+  });
+
+  app.post('/api/router/:sessionId/queues/reset-all-counters', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      await runRouterOSCommand(getConnParams(s), '/queue/simple/reset-counters-all');
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to reset queue counters' });
+    }
+  });
+
+  app.post('/api/router/:sessionId/queues/:id/reset-counters', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      await runRouterOSCommand(getConnParams(s), '/queue/simple/reset-counters', {
+        numbers: req.params.id,
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to reset queue counters' });
+    }
+  });
+
+  // Queue Tree CRUD (/queue/tree)
+  app.post('/api/router/:sessionId/queue-trees', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const b = req.body || {};
+      const name = String(b.name || '').trim();
+      const parent = String(b.parent || 'global').trim();
+      if (!name || !parent) {
+        res.status(400).json({ error: 'Queue tree name and parent are required.' });
+        return;
+      }
+      const args: Record<string, string> = {
+        name,
+        parent,
+        queue: String(b.queueType || 'default-small').trim(),
+        priority: String(b.priority ?? 8),
+      };
+      if (b.packetMark && String(b.packetMark).trim()) {
+        args['packet-mark'] = String(b.packetMark).trim();
+      }
+      if (b.limitAt && String(b.limitAt).trim()) args['limit-at'] = String(b.limitAt).trim();
+      if (b.maxLimit && String(b.maxLimit).trim()) args['max-limit'] = String(b.maxLimit).trim();
+      if (b.burstLimit && String(b.burstLimit).trim()) {
+        args['burst-limit'] = String(b.burstLimit).trim();
+      }
+      if (b.burstThreshold && String(b.burstThreshold).trim()) {
+        args['burst-threshold'] = String(b.burstThreshold).trim();
+      }
+      if (b.burstTime && String(b.burstTime).trim()) {
+        args['burst-time'] = String(b.burstTime).trim();
+      }
+      if (typeof b.disabled === 'boolean') args.disabled = b.disabled ? 'yes' : 'no';
+      if (b.comment && String(b.comment).trim()) args.comment = String(b.comment).trim();
+      await runRouterOSCommand(getConnParams(s), '/queue/tree/add', args);
+      res.status(201).json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create queue tree' });
+    }
+  });
+
+  app.put('/api/router/:sessionId/queue-trees/:id', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const b = req.body || {};
+      const args: Record<string, string> = { '.id': req.params.id };
+      if (typeof b.name === 'string' && b.name.trim()) args.name = b.name.trim();
+      if (typeof b.parent === 'string' && b.parent.trim()) args.parent = b.parent.trim();
+      if (typeof b.packetMark === 'string') args['packet-mark'] = b.packetMark.trim();
+      if (typeof b.queueType === 'string' && b.queueType.trim()) args.queue = b.queueType.trim();
+      if (b.priority !== undefined) args.priority = String(b.priority);
+      if (typeof b.limitAt === 'string') args['limit-at'] = b.limitAt.trim() || '0';
+      if (typeof b.maxLimit === 'string') args['max-limit'] = b.maxLimit.trim() || '0';
+      if (typeof b.burstLimit === 'string') args['burst-limit'] = b.burstLimit.trim() || '0';
+      if (typeof b.burstThreshold === 'string') {
+        args['burst-threshold'] = b.burstThreshold.trim() || '0';
+      }
+      if (typeof b.burstTime === 'string') args['burst-time'] = b.burstTime.trim() || '0s';
+      if (typeof b.comment === 'string') args.comment = b.comment.trim();
+      if (typeof b.disabled === 'boolean') args.disabled = b.disabled ? 'yes' : 'no';
+      await runRouterOSCommand(getConnParams(s), '/queue/tree/set', args);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update queue tree' });
+    }
+  });
+
+  app.delete('/api/router/:sessionId/queue-trees/:id', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      await runRouterOSCommand(getConnParams(s), '/queue/tree/remove', { '.id': req.params.id });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to delete queue tree' });
+    }
+  });
+
+  app.post('/api/router/:sessionId/queue-trees/reset-all-counters', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      await runRouterOSCommand(getConnParams(s), '/queue/tree/reset-counters-all');
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to reset queue tree counters' });
+    }
+  });
+
+  app.post('/api/router/:sessionId/queue-trees/:id/reset-counters', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      await runRouterOSCommand(getConnParams(s), '/queue/tree/reset-counters', {
+        numbers: req.params.id,
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to reset queue tree counters' });
+    }
+  });
+
+  // Queue Types CRUD (/queue/type)
+  app.post('/api/router/:sessionId/queue-types', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const b = req.body || {};
+      const name = String(b.name || '').trim();
+      const kind = String(b.kind || 'pcq').trim();
+      if (!name || !kind) {
+        res.status(400).json({ error: 'Queue type name and kind are required.' });
+        return;
+      }
+      const args: Record<string, string> = { name, kind };
+      if (kind === 'pcq') {
+        if (b.pcqRate !== undefined && String(b.pcqRate).trim()) args['pcq-rate'] = String(b.pcqRate).trim();
+        if (b.pcqLimit !== undefined && String(b.pcqLimit).trim()) args['pcq-limit'] = String(b.pcqLimit).trim();
+        if (b.pcqTotalLimit !== undefined && String(b.pcqTotalLimit).trim()) {
+          args['pcq-total-limit'] = String(b.pcqTotalLimit).trim();
+        }
+        if (b.pcqClassifier !== undefined && String(b.pcqClassifier).trim()) {
+          args['pcq-classifier'] = String(b.pcqClassifier).trim();
+        }
+      } else if (kind === 'pfifo' && b.pfifoLimit) {
+        args['pfifo-limit'] = String(b.pfifoLimit).trim();
+      } else if (kind === 'bfifo' && b.bfifoLimit) {
+        args['bfifo-limit'] = String(b.bfifoLimit).trim();
+      } else if (kind === 'sfq') {
+        if (b.sfqPerturb) args['sfq-perturb'] = String(b.sfqPerturb).trim();
+        if (b.sfqAllot) args['sfq-allot'] = String(b.sfqAllot).trim();
+      }
+      await runRouterOSCommand(getConnParams(s), '/queue/type/add', args);
+      res.status(201).json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create queue type' });
+    }
+  });
+
+  app.put('/api/router/:sessionId/queue-types/:id', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const b = req.body || {};
+      const args: Record<string, string> = { '.id': req.params.id };
+      if (typeof b.name === 'string' && b.name.trim()) args.name = b.name.trim();
+      if (typeof b.kind === 'string' && b.kind.trim()) args.kind = b.kind.trim();
+      if (typeof b.pcqRate === 'string') args['pcq-rate'] = b.pcqRate.trim() || '0';
+      if (typeof b.pcqLimit === 'string' && b.pcqLimit.trim()) args['pcq-limit'] = b.pcqLimit.trim();
+      if (typeof b.pcqTotalLimit === 'string' && b.pcqTotalLimit.trim()) {
+        args['pcq-total-limit'] = b.pcqTotalLimit.trim();
+      }
+      if (typeof b.pcqClassifier === 'string') args['pcq-classifier'] = b.pcqClassifier.trim();
+      if (typeof b.pfifoLimit === 'string' && b.pfifoLimit.trim()) {
+        args['pfifo-limit'] = b.pfifoLimit.trim();
+      }
+      if (typeof b.bfifoLimit === 'string' && b.bfifoLimit.trim()) {
+        args['bfifo-limit'] = b.bfifoLimit.trim();
+      }
+      if (typeof b.sfqPerturb === 'string' && b.sfqPerturb.trim()) {
+        args['sfq-perturb'] = b.sfqPerturb.trim();
+      }
+      if (typeof b.sfqAllot === 'string' && b.sfqAllot.trim()) args['sfq-allot'] = b.sfqAllot.trim();
+      await runRouterOSCommand(getConnParams(s), '/queue/type/set', args);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update queue type' });
+    }
+  });
+
+  app.delete('/api/router/:sessionId/queue-types/:id', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      await runRouterOSCommand(getConnParams(s), '/queue/type/remove', { '.id': req.params.id });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to delete queue type' });
     }
   });
 
@@ -2695,32 +3575,136 @@ async function startServer() {
   app.get('/api/router/:sessionId/active', async (req, res) => {
     try {
       const s = getStoredSession(req.params.sessionId);
-      const rows = await runRouterOSCommand(getConnParams(s), '/ip/hotspot/active/print');
+      const params = getConnParams(s);
+      const [activeSettled, queueSettled] = await runRouterOSBatch(params, [
+        { path: '/ip/hotspot/active/print' },
+        { path: '/queue/simple/print' },
+      ]);
+      if (activeSettled.status === 'rejected') {
+        throw activeSettled.reason;
+      }
+
+      const rows = activeSettled.value;
+      const queueRows = queueSettled.status === 'fulfilled' ? queueSettled.value : [];
+      const queueByName = new Map<string, Record<string, unknown>>();
+      const queueByIp = new Map<string, Record<string, unknown>>();
+
+      for (const qr of queueRows) {
+        if (parseBool(qr.disabled)) continue;
+        const qName = String(qr.name ?? '').trim().toLowerCase();
+        if (qName) {
+          queueByName.set(qName, qr);
+          const stripped = qName.replace(/^<hotspot-/, '').replace(/>$/, '').replace(/^</, '');
+          if (stripped) queueByName.set(stripped, qr);
+        }
+        const rawTarget = String(qr.target ?? '').trim();
+        if (rawTarget) {
+          for (const part of rawTarget.split(',')) {
+            const trimmed = part.trim();
+            const ipOnly = trimmed.replace(/\/32$/, '');
+            if (ipOnly && !ipOnly.includes('/')) {
+              queueByIp.set(ipOnly, qr);
+            }
+          }
+        }
+      }
+
+      let sessionCache = hotspotActiveRateCache.get(s.id);
+      if (!sessionCache) {
+        sessionCache = new Map<string, ActiveByteSample>();
+        hotspotActiveRateCache.set(s.id, sessionCache);
+      }
+
       const nowMs = Date.now();
+      const seenKeys = new Set<string>();
+
       const active: ActiveSession[] = rows.map((r, idx) => {
+        const id = String(r['.id'] ?? idx);
+        const user = String(r.user ?? '');
+        const address = String(r.address ?? '');
         const uptime = String(r.uptime ?? '0s');
         const sessionTimeLeft = String(r['session-time-left'] ?? 'unlimited');
         const upSecs = parseDurationSeconds(uptime);
         const leftSecs = parseDurationSeconds(sessionTimeLeft);
+        const bytesIn = parseNum(r['bytes-in']);
+        const bytesOut = parseNum(r['bytes-out']);
+
+        const userLower = user.trim().toLowerCase();
+        const queueRow =
+          (userLower &&
+            (queueByName.get(`<hotspot-${userLower}>`) ||
+              queueByName.get(`hotspot-${userLower}`) ||
+              queueByName.get(userLower))) ||
+          (address ? queueByIp.get(address.trim()) : undefined);
+        const queueRates = queueRow
+          ? parseRouterOsRatePair(queueRow.rate)
+          : { rxRate: 0, txRate: 0 };
+
+        const cacheKey = `${id}:${user}:${address}`;
+        seenKeys.add(cacheKey);
+        const prev = sessionCache!.get(cacheKey);
+        const dt = prev ? (nowMs - prev.timestamp) / 1000 : 0;
+
+        let deltaRx = 0;
+        let deltaTx = 0;
+        if (prev && dt >= 0.25 && dt <= 30) {
+          if (bytesIn >= prev.bytesIn) {
+            deltaRx = Math.round(((bytesIn - prev.bytesIn) * 8) / dt);
+          }
+          if (bytesOut >= prev.bytesOut) {
+            deltaTx = Math.round(((bytesOut - prev.bytesOut) * 8) / dt);
+          }
+        }
+
+        const rxRate =
+          queueRates.rxRate > 0
+            ? queueRates.rxRate
+            : prev && dt < 0.25
+              ? prev.rxRate
+              : deltaRx;
+        const txRate =
+          queueRates.txRate > 0
+            ? queueRates.txRate
+            : prev && dt < 0.25
+              ? prev.txRate
+              : deltaTx;
+
+        if (!prev || dt >= 0.25) {
+          sessionCache!.set(cacheKey, {
+            bytesIn,
+            bytesOut,
+            timestamp: nowMs,
+            rxRate,
+            txRate,
+          });
+        }
+
         return {
-          id: String(r['.id'] ?? idx),
+          id,
           server: String(r.server ?? 'hotspot1'),
-          user: String(r.user ?? ''),
-          address: String(r.address ?? ''),
+          user,
+          address,
           macAddress: String(r['mac-address'] ?? ''),
           uptime,
           sessionTimeLeft,
           idleTime: String(r['idle-time'] ?? '0s'),
-          bytesIn: parseNum(r['bytes-in']),
-          bytesOut: parseNum(r['bytes-out']),
-          rxRate: 0,
-          txRate: 0,
+          bytesIn,
+          bytesOut,
+          rxRate,
+          txRate,
           loginBy: String(r['login-by'] ?? 'http-chap'),
           profile: String(r.profile ?? ''),
           startedAt: formatDateTime(nowMs - upSecs * 1000),
           expiresAt: leftSecs > 0 ? formatDateTime(nowMs + leftSecs * 1000) : undefined,
         };
       });
+
+      for (const existingKey of Array.from(sessionCache.keys())) {
+        if (!seenKeys.has(existingKey)) {
+          sessionCache.delete(existingKey);
+        }
+      }
+
       res.json({ active });
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to load active sessions' });
@@ -3144,7 +4128,98 @@ async function startServer() {
     }
   });
 
-  // IP Pools (/ip/pool)
+  // IP Pools & Real-Time Allocation Tracker (/ip/pool, /ip/pool/used, DHCP & Hotspot)
+  const ipv4ToInt = (raw: string): number | null => {
+    const trimmed = String(raw || '').trim();
+    if (!net.isIPv4(trimmed)) return null;
+    const parts = trimmed.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return null;
+    }
+    return (((parts[0] << 24) >>> 0) + (parts[1] << 16) + (parts[2] << 8) + parts[3]) >>> 0;
+  };
+
+  const intToIpv4 = (val: number): string => {
+    const u = val >>> 0;
+    return [
+      (u >>> 24) & 255,
+      (u >>> 16) & 255,
+      (u >>> 8) & 255,
+      u & 255,
+    ].join('.');
+  };
+
+  const parsePoolRanges = (rangesRaw: string): IpPoolRangeSegment[] => {
+    const tokens = String(rangesRaw || '')
+      .split(/[,;]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const segments: IpPoolRangeSegment[] = [];
+    for (const token of tokens) {
+      if (token.includes('-')) {
+        const [rawStart, rawEnd] = token.split('-').map((p) => p.trim());
+        const startInt = ipv4ToInt(rawStart);
+        const endInt = ipv4ToInt(rawEnd);
+        if (startInt === null || endInt === null || startInt > endInt) continue;
+        segments.push({
+          raw: token,
+          startIp: intToIpv4(startInt),
+          endIp: intToIpv4(endInt),
+          startInt,
+          endInt,
+          size: endInt - startInt + 1,
+        });
+      } else if (token.includes('/')) {
+        const [rawIp, rawPrefix] = token.split('/').map((p) => p.trim());
+        const baseInt = ipv4ToInt(rawIp);
+        const prefix = Number(rawPrefix);
+        if (baseInt === null || !Number.isInteger(prefix) || prefix < 0 || prefix > 32) continue;
+        const mask = prefix === 0 ? 0 : (~0 << (32 - prefix)) >>> 0;
+        const startInt = (baseInt & mask) >>> 0;
+        const endInt = (startInt | (~mask >>> 0)) >>> 0;
+        segments.push({
+          raw: token,
+          startIp: intToIpv4(startInt),
+          endIp: intToIpv4(endInt),
+          startInt,
+          endInt,
+          size: endInt - startInt + 1,
+        });
+      } else {
+        const singleInt = ipv4ToInt(token);
+        if (singleInt === null) continue;
+        segments.push({
+          raw: token,
+          startIp: intToIpv4(singleInt),
+          endIp: intToIpv4(singleInt),
+          startInt: singleInt,
+          endInt: singleInt,
+          size: 1,
+        });
+      }
+    }
+    return segments;
+  };
+
+  const validateAndNormalizePoolRanges = (rangesRaw: string): string => {
+    const tokens = String(rangesRaw || '')
+      .split(/[,;]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    if (tokens.length === 0) {
+      throw new Error('At least one valid IPv4 range is required (e.g. 10.5.50.10-10.5.50.254).');
+    }
+    for (const token of tokens) {
+      const parsed = parsePoolRanges(token);
+      if (parsed.length !== 1) {
+        throw new Error(
+          `Invalid IPv4 pool range "${token}". Use start-end, CIDR (x.x.x.x/24), or single IP.`
+        );
+      }
+    }
+    return tokens.join(',');
+  };
+
   app.get('/api/router/:sessionId/ip-pools', async (req, res) => {
     try {
       const s = getStoredSession(req.params.sessionId);
@@ -3153,10 +4228,530 @@ async function startServer() {
         id: String(r['.id'] ?? idx),
         name: String(r.name ?? ''),
         ranges: String(r.ranges ?? ''),
+        nextPool: r['next-pool'] ? String(r['next-pool']) : undefined,
       }));
       res.json({ pools });
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to load IP pools' });
+    }
+  });
+
+  app.get('/api/router/:sessionId/ip-pools/tracker', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const params = getConnParams(s);
+      const [
+        poolSettled,
+        usedSettled,
+        dhcpSrvSettled,
+        dhcpLeaseSettled,
+        hsSrvSettled,
+        hsHostSettled,
+        hsActiveSettled,
+        hsProfileSettled,
+        pppProfileSettled,
+      ] = await runRouterOSBatch(params, [
+        { path: '/ip/pool/print' },
+        { path: '/ip/pool/used/print' },
+        { path: '/ip/dhcp-server/print' },
+        { path: '/ip/dhcp-server/lease/print' },
+        { path: '/ip/hotspot/print' },
+        { path: '/ip/hotspot/host/print' },
+        { path: '/ip/hotspot/active/print' },
+        { path: '/ip/hotspot/user/profile/print' },
+        { path: '/ppp/profile/print' },
+      ]);
+
+      if (poolSettled.status === 'rejected') {
+        throw poolSettled.reason;
+      }
+
+      const poolRows = poolSettled.value;
+      const usedRows = usedSettled.status === 'fulfilled' ? usedSettled.value : [];
+      const dhcpSrvRows = dhcpSrvSettled.status === 'fulfilled' ? dhcpSrvSettled.value : [];
+      const dhcpLeaseRows = dhcpLeaseSettled.status === 'fulfilled' ? dhcpLeaseSettled.value : [];
+      const hsSrvRows = hsSrvSettled.status === 'fulfilled' ? hsSrvSettled.value : [];
+      const hsHostRows = hsHostSettled.status === 'fulfilled' ? hsHostSettled.value : [];
+      const hsActiveRows = hsActiveSettled.status === 'fulfilled' ? hsActiveSettled.value : [];
+      const hsProfileRows = hsProfileSettled.status === 'fulfilled' ? hsProfileSettled.value : [];
+      const pppProfileRows = pppProfileSettled.status === 'fulfilled' ? pppProfileSettled.value : [];
+
+      const dhcpServers: DhcpServerInfo[] = dhcpSrvRows.map((r, idx) => ({
+        id: String(r['.id'] ?? idx),
+        name: String(r.name ?? ''),
+        interfaceName: String(r.interface ?? ''),
+        addressPool: String(r['address-pool'] ?? ''),
+        leaseTime: String(r['lease-time'] ?? ''),
+        disabled: parseBool(r.disabled),
+        authoritative: String(r.authoritative ?? ''),
+      }));
+
+      const hotspotServers: HotspotServerInfo[] = hsSrvRows.map((r, idx) => ({
+        id: String(r['.id'] ?? idx),
+        name: String(r.name ?? ''),
+        interfaceName: String(r.interface ?? ''),
+        addressPool: String(r['address-pool'] ?? ''),
+        profile: String(r.profile ?? ''),
+        disabled: parseBool(r.disabled),
+      }));
+
+      const basePools = poolRows.map((r, idx) => {
+        const name = String(r.name ?? `pool-${idx}`);
+        const ranges = String(r.ranges ?? '');
+        const segments = parsePoolRanges(ranges);
+        const totalCapacity = segments.reduce((acc, seg) => acc + seg.size, 0);
+        const consumers: IpPoolConsumer[] = [];
+
+        for (const ds of dhcpServers) {
+          if (ds.addressPool === name) {
+            consumers.push({
+              kind: 'dhcp',
+              name: ds.name,
+              detail: ds.interfaceName ? `iface: ${ds.interfaceName}` : undefined,
+            });
+          }
+        }
+        for (const hs of hotspotServers) {
+          if (hs.addressPool === name) {
+            consumers.push({
+              kind: 'hotspot',
+              name: hs.name,
+              detail: hs.interfaceName ? `iface: ${hs.interfaceName}` : undefined,
+            });
+          }
+        }
+        for (const hp of hsProfileRows) {
+          if (String(hp['address-pool'] ?? '') === name) {
+            consumers.push({
+              kind: 'hotspot-profile',
+              name: String(hp.name ?? ''),
+            });
+          }
+        }
+        for (const pp of pppProfileRows) {
+          if (String(pp['remote-address'] ?? '') === name) {
+            consumers.push({
+              kind: 'ppp-profile',
+              name: String(pp.name ?? ''),
+            });
+          }
+        }
+
+        return {
+          id: String(r['.id'] ?? idx),
+          name,
+          ranges,
+          nextPool: String(r['next-pool'] ?? ''),
+          segments,
+          totalCapacity,
+          consumers,
+        };
+      });
+
+      const knownPoolNames = new Set(basePools.map((p) => p.name));
+      const dhcpPoolLookup = new Map<string, string>();
+      for (const ds of dhcpServers) {
+        if (ds.name && ds.addressPool && ds.addressPool !== 'static-only' && ds.addressPool !== 'none') {
+          dhcpPoolLookup.set(ds.name, ds.addressPool);
+        }
+      }
+      const hsPoolLookup = new Map<string, string>();
+      for (const hs of hotspotServers) {
+        if (hs.name && hs.addressPool && hs.addressPool !== 'none') {
+          hsPoolLookup.set(hs.name, hs.addressPool);
+        }
+      }
+
+      const resolvePoolName = (ip: string, explicitPools: Array<string | undefined>): string => {
+        const ipInt = ipv4ToInt(ip);
+        if (ipInt !== null) {
+          for (const candidate of explicitPools) {
+            if (!candidate) continue;
+            const pool = basePools.find((p) => p.name === candidate);
+            if (pool && pool.segments.some((seg) => ipInt >= seg.startInt && ipInt <= seg.endInt)) {
+              return pool.name;
+            }
+          }
+          for (const pool of basePools) {
+            if (pool.segments.some((seg) => ipInt >= seg.startInt && ipInt <= seg.endInt)) {
+              return pool.name;
+            }
+          }
+        }
+        for (const candidate of explicitPools) {
+          if (candidate && knownPoolNames.has(candidate)) return candidate;
+        }
+        return 'unassigned';
+      };
+
+      const allocByKey = new Map<string, IpPoolAllocationEntry>();
+      const getOrCreateAlloc = (ip: string, explicitPools: Array<string | undefined>): IpPoolAllocationEntry | null => {
+        const cleanIp = String(ip || '').trim();
+        const ipInt = ipv4ToInt(cleanIp);
+        if (!cleanIp || ipInt === null) return null;
+        const poolName = resolvePoolName(cleanIp, explicitPools);
+        const key = `${poolName}::${cleanIp}`;
+        let existing = allocByKey.get(key);
+        if (!existing) {
+          // Check if the same IP already exists under 'unassigned' and promote it cleanly
+          const unassignedKey = `unassigned::${cleanIp}`;
+          const fallback = poolName !== 'unassigned' ? allocByKey.get(unassignedKey) : undefined;
+          if (fallback) {
+            allocByKey.delete(unassignedKey);
+            fallback.poolName = poolName;
+            fallback.id = key;
+            allocByKey.set(key, fallback);
+            return fallback;
+          }
+          existing = {
+            id: key,
+            address: cleanIp,
+            ipInt,
+            poolName,
+            source: 'pool-used',
+            macAddress: '',
+            hostName: '',
+            username: '',
+            ownerInfo: '',
+            dhcpServer: '',
+            dhcpStatus: '',
+            leaseId: '',
+            dynamic: true,
+            disabled: false,
+            blocked: false,
+            hotspotServer: '',
+            hotspotHostId: '',
+            hotspotActiveId: '',
+            hotspotState: '',
+            expiresAfter: '',
+            uptime: '',
+            lastSeen: '',
+            bytesIn: 0,
+            bytesOut: 0,
+            comment: '',
+          };
+          allocByKey.set(key, existing);
+        }
+        return existing;
+      };
+
+      const poolUsedIpSets = new Map<string, Set<string>>();
+      for (const row of usedRows) {
+        const address = String(row.address ?? '').trim();
+        const rawPool = String(row.pool ?? '').trim();
+        const alloc = getOrCreateAlloc(address, [rawPool]);
+        if (!alloc) continue;
+        const owner = String(row.owner ?? '').trim();
+        const info = String(row.info ?? '').trim();
+        alloc.ownerInfo = [owner, info].filter(Boolean).join(' · ');
+        if (!alloc.macAddress && /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/.test(owner)) {
+          alloc.macAddress = owner.toUpperCase();
+        }
+        const set = poolUsedIpSets.get(alloc.poolName) || new Set<string>();
+        set.add(alloc.address);
+        poolUsedIpSets.set(alloc.poolName, set);
+      }
+
+      for (const row of dhcpLeaseRows) {
+        const address = String(row['active-address'] ?? row.address ?? '').trim();
+        const serverName = String(row.server ?? '').trim();
+        const alloc = getOrCreateAlloc(address, [dhcpPoolLookup.get(serverName)]);
+        if (!alloc) continue;
+        alloc.source = alloc.hotspotHostId || alloc.hotspotActiveId ? 'dhcp+hotspot' : 'dhcp';
+        alloc.leaseId = String(row['.id'] ?? '');
+        alloc.dhcpServer = serverName;
+        alloc.dhcpStatus = String(row.status ?? (parseBool(row.disabled) ? 'disabled' : 'bound'));
+        alloc.macAddress = String(row['active-mac-address'] ?? row['mac-address'] ?? alloc.macAddress).trim();
+        alloc.hostName = String(row['host-name'] ?? alloc.hostName).trim();
+        alloc.dynamic = parseBool(row.dynamic);
+        alloc.disabled = parseBool(row.disabled);
+        alloc.blocked = parseBool(row.blocked);
+        alloc.expiresAfter = String(row['expires-after'] ?? (alloc.dynamic ? '' : 'static')).trim();
+        alloc.lastSeen = String(row['last-seen'] ?? '').trim();
+        if (!alloc.comment && row.comment) alloc.comment = String(row.comment).trim();
+      }
+
+      for (const row of hsHostRows) {
+        const address = String(row['to-address'] ?? row.address ?? '').trim();
+        const hsServer = String(row.server ?? '').trim();
+        const alloc = getOrCreateAlloc(address, [hsPoolLookup.get(hsServer)]);
+        if (!alloc) continue;
+        alloc.source = alloc.leaseId ? 'dhcp+hotspot' : 'hotspot';
+        alloc.hotspotHostId = String(row['.id'] ?? '');
+        alloc.hotspotServer = hsServer || alloc.hotspotServer;
+        const authorized = parseBool(row.authorized);
+        const bypassed = parseBool(row.bypassed);
+        alloc.hotspotState = authorized ? 'authorized' : bypassed ? 'bypassed' : 'pending';
+        if (!alloc.macAddress && row['mac-address']) {
+          alloc.macAddress = String(row['mac-address']).trim();
+        }
+        alloc.uptime = String(row.uptime ?? alloc.uptime).trim();
+        alloc.bytesIn = Math.max(alloc.bytesIn, parseNum(row['bytes-in']));
+        alloc.bytesOut = Math.max(alloc.bytesOut, parseNum(row['bytes-out']));
+        if (!alloc.comment && row.comment) alloc.comment = String(row.comment).trim();
+      }
+
+      for (const row of hsActiveRows) {
+        const address = String(row.address ?? '').trim();
+        const hsServer = String(row.server ?? '').trim();
+        const alloc = getOrCreateAlloc(address, [hsPoolLookup.get(hsServer)]);
+        if (!alloc) continue;
+        alloc.source = alloc.leaseId ? 'dhcp+hotspot' : 'hotspot';
+        alloc.hotspotActiveId = String(row['.id'] ?? '');
+        alloc.hotspotServer = hsServer || alloc.hotspotServer;
+        alloc.hotspotState = 'authorized';
+        alloc.username = String(row.user ?? alloc.username).trim();
+        if (!alloc.macAddress && row['mac-address']) {
+          alloc.macAddress = String(row['mac-address']).trim();
+        }
+        alloc.uptime = String(row.uptime ?? alloc.uptime).trim();
+        if (row['session-time-left']) {
+          alloc.expiresAfter = String(row['session-time-left']).trim();
+        }
+        alloc.bytesIn = Math.max(alloc.bytesIn, parseNum(row['bytes-in']));
+        alloc.bytesOut = Math.max(alloc.bytesOut, parseNum(row['bytes-out']));
+        if (!alloc.comment && row.comment) alloc.comment = String(row.comment).trim();
+      }
+
+      const allocations = Array.from(allocByKey.values()).sort((a, b) => {
+        if (a.poolName !== b.poolName) return a.poolName.localeCompare(b.poolName);
+        return a.ipInt - b.ipInt;
+      });
+
+      const isActivelyConsumingPoolIp = (a: IpPoolAllocationEntry): boolean => {
+        if (a.disabled) return false;
+        if (a.source === 'pool-used') return true;
+        if (a.hotspotActiveId || a.hotspotState === 'authorized' || a.hotspotState === 'bypassed') {
+          return true;
+        }
+        if (
+          a.dhcpStatus === 'bound' ||
+          a.dhcpStatus === 'offered' ||
+          a.dhcpStatus === 'busy' ||
+          a.dhcpStatus === 'conflict'
+        ) {
+          return true;
+        }
+        if (a.leaseId && !a.dynamic) return true;
+        return false;
+      };
+
+      const pools: TrackedIpPool[] = basePools.map((bp) => {
+        const poolAllocs = allocations.filter((a) => a.poolName === bp.name);
+        const activeIps = new Set<string>();
+        let dhcpBoundCount = 0;
+        let dhcpStaticCount = 0;
+        let dhcpWaitingCount = 0;
+        let hotspotActiveCount = 0;
+        let hotspotBypassedCount = 0;
+        let conflictCount = 0;
+
+        for (const a of poolAllocs) {
+          if (isActivelyConsumingPoolIp(a)) activeIps.add(a.address);
+          if (a.dhcpStatus === 'bound') dhcpBoundCount += 1;
+          if (a.leaseId && !a.dynamic) dhcpStaticCount += 1;
+          if (a.dhcpStatus === 'waiting') dhcpWaitingCount += 1;
+          if (a.hotspotActiveId || a.hotspotState === 'authorized') hotspotActiveCount += 1;
+          if (a.hotspotState === 'bypassed') hotspotBypassedCount += 1;
+          if (a.dhcpStatus === 'conflict' || a.dhcpStatus === 'busy') conflictCount += 1;
+        }
+
+        const poolUsedSet = poolUsedIpSets.get(bp.name);
+        const poolUsedCount = poolUsedSet ? poolUsedSet.size : 0;
+        if (poolUsedSet) {
+          for (const ip of poolUsedSet) activeIps.add(ip);
+        }
+
+        const usedCount = activeIps.size;
+        const availableCount = Math.max(0, bp.totalCapacity - usedCount);
+        const utilizationPct =
+          bp.totalCapacity > 0
+            ? Math.min(100, Math.round((usedCount / bp.totalCapacity) * 1000) / 10)
+            : 0;
+        const status: TrackedIpPool['status'] =
+          bp.totalCapacity === 0
+            ? 'empty'
+            : utilizationPct >= 90
+              ? 'critical'
+              : utilizationPct >= 75
+                ? 'warning'
+                : 'healthy';
+
+        return {
+          id: bp.id,
+          name: bp.name,
+          ranges: bp.ranges,
+          nextPool: bp.nextPool,
+          segments: bp.segments,
+          totalCapacity: bp.totalCapacity,
+          usedCount,
+          availableCount,
+          utilizationPct,
+          dhcpBoundCount,
+          dhcpStaticCount,
+          dhcpWaitingCount,
+          hotspotActiveCount,
+          hotspotBypassedCount,
+          poolUsedCount,
+          conflictCount,
+          consumers: bp.consumers,
+          status,
+        };
+      });
+
+      const totalCapacity = pools.reduce((acc, p) => acc + p.totalCapacity, 0);
+      const totalUsed = pools.reduce((acc, p) => acc + p.usedCount, 0);
+      const totalAvailable = Math.max(0, totalCapacity - totalUsed);
+      const overallUtilizationPct =
+        totalCapacity > 0
+          ? Math.min(100, Math.round((totalUsed / totalCapacity) * 1000) / 10)
+          : 0;
+
+      const payload: IpPoolTrackerData = {
+        pools,
+        allocations,
+        dhcpServers,
+        hotspotServers,
+        summary: {
+          totalPools: pools.length,
+          totalCapacity,
+          totalUsed,
+          totalAvailable,
+          overallUtilizationPct,
+          dhcpBoundCount: allocations.filter((a) => a.dhcpStatus === 'bound').length,
+          dhcpStaticCount: allocations.filter((a) => a.leaseId && !a.dynamic).length,
+          hotspotActiveCount: allocations.filter(
+            (a) => Boolean(a.hotspotActiveId) || a.hotspotState === 'authorized'
+          ).length,
+          hotspotHostCount: hsHostRows.length,
+          conflictCount: allocations.filter(
+            (a) => a.dhcpStatus === 'conflict' || a.dhcpStatus === 'busy'
+          ).length,
+          warningPoolsCount: pools.filter((p) => p.status === 'warning').length,
+          criticalPoolsCount: pools.filter((p) => p.status === 'critical').length,
+        },
+        sampledAt: new Date().toISOString(),
+      };
+
+      res.json(payload);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to track IP pool allocations',
+      });
+    }
+  });
+
+  app.post('/api/router/:sessionId/ip-pools', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const b = req.body || {};
+      const name = String(b.name || '').trim();
+      if (!name || /[\r\n]/.test(name)) {
+        res.status(400).json({ error: 'Valid IP pool name is required.' });
+        return;
+      }
+      const ranges = validateAndNormalizePoolRanges(b.ranges);
+      const args: Record<string, string> = { name, ranges };
+      if (typeof b.nextPool === 'string' && b.nextPool.trim()) {
+        const cleanNext = b.nextPool.trim();
+        if (/[\r\n]/.test(cleanNext)) {
+          res.status(400).json({ error: 'Invalid overflow pool name.' });
+          return;
+        }
+        args['next-pool'] = cleanNext;
+      }
+      await runRouterOSCommand(getConnParams(s), '/ip/pool/add', args);
+      res.status(201).json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to create IP pool',
+      });
+    }
+  });
+
+  app.put('/api/router/:sessionId/ip-pools/:id', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const b = req.body || {};
+      const args: Record<string, string> = { '.id': req.params.id };
+      if (typeof b.name === 'string') {
+        const cleanName = b.name.trim();
+        if (!cleanName || /[\r\n]/.test(cleanName)) {
+          res.status(400).json({ error: 'Valid IP pool name is required.' });
+          return;
+        }
+        args.name = cleanName;
+      }
+      if (typeof b.ranges === 'string') {
+        args.ranges = validateAndNormalizePoolRanges(b.ranges);
+      }
+      if (typeof b.nextPool === 'string') {
+        const cleanNext = b.nextPool.trim();
+        if (/[\r\n]/.test(cleanNext)) {
+          res.status(400).json({ error: 'Invalid overflow pool name.' });
+          return;
+        }
+        args['next-pool'] = cleanNext || 'none';
+      }
+      await runRouterOSCommand(getConnParams(s), '/ip/pool/set', args);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to update IP pool',
+      });
+    }
+  });
+
+  app.delete('/api/router/:sessionId/ip-pools/:id', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      await runRouterOSCommand(getConnParams(s), '/ip/pool/remove', {
+        '.id': req.params.id,
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to remove IP pool',
+      });
+    }
+  });
+
+  app.post('/api/router/:sessionId/ip-pools/release-allocation', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const params = getConnParams(s);
+      const b = req.body || {};
+      const leaseId = typeof b.leaseId === 'string' ? b.leaseId.trim() : '';
+      const hotspotActiveId =
+        typeof b.hotspotActiveId === 'string' ? b.hotspotActiveId.trim() : '';
+      const hotspotHostId = typeof b.hotspotHostId === 'string' ? b.hotspotHostId.trim() : '';
+
+      if (!leaseId && !hotspotActiveId && !hotspotHostId) {
+        res.status(400).json({ error: 'No releasable lease or hotspot session ID provided.' });
+        return;
+      }
+
+      if (hotspotActiveId) {
+        await runRouterOSCommand(params, '/ip/hotspot/active/remove', {
+          '.id': hotspotActiveId,
+        }).catch(() => {});
+      }
+      if (hotspotHostId) {
+        await runRouterOSCommand(params, '/ip/hotspot/host/remove', {
+          '.id': hotspotHostId,
+        }).catch(() => {});
+      }
+      if (leaseId) {
+        await runRouterOSCommand(params, '/ip/dhcp-server/lease/remove', {
+          '.id': leaseId,
+        });
+      }
+
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to release IP allocation',
+      });
     }
   });
 
@@ -3342,47 +4937,175 @@ async function startServer() {
     try {
       const s = getStoredSession(req.params.sessionId);
       const params = getConnParams(s);
-      const [activeSettled, ifaceSettled] = await runRouterOSBatch(params, [
+      const [activeSettled, ifaceSettled, queueSettled] = await runRouterOSBatch(params, [
         { path: '/ppp/active/print' },
         { path: '/interface/print' },
+        { path: '/queue/simple/print' },
       ]);
       if (activeSettled.status === 'rejected') {
         throw activeSettled.reason;
       }
       const activeRows = activeSettled.value;
       const ifaceRows = ifaceSettled.status === 'fulfilled' ? ifaceSettled.value : [];
+      const queueRows = queueSettled.status === 'fulfilled' ? queueSettled.value : [];
+
       const ifaceMap = new Map<string, Record<string, unknown>>();
       for (const ir of ifaceRows) {
         const ifaceName = String(ir.name ?? '');
         if (ifaceName) ifaceMap.set(ifaceName, ir);
       }
 
+      const queueByName = new Map<string, Record<string, unknown>>();
+      const queueByIp = new Map<string, Record<string, unknown>>();
+      for (const qr of queueRows) {
+        if (parseBool(qr.disabled)) continue;
+        const qName = String(qr.name ?? '').trim().toLowerCase();
+        if (qName) {
+          queueByName.set(qName, qr);
+        }
+        const rawTarget = String(qr.target ?? '').trim();
+        if (rawTarget) {
+          for (const part of rawTarget.split(',')) {
+            const ipOnly = part.trim().replace(/\/32$/, '');
+            if (ipOnly && !ipOnly.includes('/')) {
+              queueByIp.set(ipOnly, qr);
+            }
+          }
+        }
+      }
+
+      // Live monitor-traffic once on dynamic PPPoE interfaces (up to 12) for instant bps
+      const monitorTargetNames: string[] = [];
+      for (const r of activeRows) {
+        const uname = String(r.name ?? '');
+        const dyn =
+          ifaceMap.get(`<pppoe-${uname}>`) ||
+          ifaceMap.get(`pppoe-${uname}`) ||
+          ifaceMap.get(`<${uname}>`);
+        const dynName = dyn ? String(dyn.name ?? '') : '';
+        if (dynName && monitorTargetNames.length < 12) {
+          monitorTargetNames.push(dynName);
+        }
+      }
+
+      const monitorMap = new Map<string, Record<string, unknown>>();
+      if (monitorTargetNames.length > 0) {
+        const monResults = await runRouterOSBatch(
+          params,
+          monitorTargetNames.map((name) => ({
+            path: '/interface/monitor-traffic',
+            args: { interface: name, once: '' },
+          }))
+        ).catch(() => []);
+        monResults.forEach((resItem, idx) => {
+          if (resItem.status === 'fulfilled' && resItem.value[0]) {
+            monitorMap.set(monitorTargetNames[idx], resItem.value[0]);
+          }
+        });
+      }
+
+      let sessionCache = pppoeActiveRateCache.get(s.id);
+      if (!sessionCache) {
+        sessionCache = new Map<string, ActiveByteSample>();
+        pppoeActiveRateCache.set(s.id, sessionCache);
+      }
+
+      const nowMs = Date.now();
+      const seenKeys = new Set<string>();
+
       const active: PppoeActiveSession[] = activeRows.map((r, idx) => {
+        const id = String(r['.id'] ?? idx);
         const name = String(r.name ?? '');
+        const address = String(r.address ?? '');
         const dynIface =
           ifaceMap.get(`<pppoe-${name}>`) ||
           ifaceMap.get(`pppoe-${name}`) ||
           ifaceMap.get(`<${name}>`);
+        const dynName = dynIface ? String(dynIface.name ?? '') : '';
+        const monRow = dynName ? monitorMap.get(dynName) : undefined;
+
+        const rxByte = parseNum(dynIface?.['rx-byte']);
+        const txByte = parseNum(dynIface?.['tx-byte']);
+
+        const monRx = parseNum(monRow?.['rx-bits-per-second'] ?? dynIface?.['rx-bits-per-second']);
+        const monTx = parseNum(monRow?.['tx-bits-per-second'] ?? dynIface?.['tx-bits-per-second']);
+
+        const nameLower = name.trim().toLowerCase();
+        const queueRow =
+          (nameLower &&
+            (queueByName.get(`<pppoe-${nameLower}>`) ||
+              queueByName.get(`pppoe-${nameLower}`) ||
+              queueByName.get(nameLower))) ||
+          (address ? queueByIp.get(address.trim()) : undefined);
+        const queueRates = queueRow
+          ? parseRouterOsRatePair(queueRow.rate)
+          : { rxRate: 0, txRate: 0 };
+
+        const cacheKey = `${id}:${name}:${address}`;
+        seenKeys.add(cacheKey);
+        const prev = sessionCache!.get(cacheKey);
+        const dt = prev ? (nowMs - prev.timestamp) / 1000 : 0;
+
+        let deltaRx = 0;
+        let deltaTx = 0;
+        if (prev && dt >= 0.25 && dt <= 30) {
+          if (rxByte >= prev.bytesIn) deltaRx = Math.round(((rxByte - prev.bytesIn) * 8) / dt);
+          if (txByte >= prev.bytesOut) deltaTx = Math.round(((txByte - prev.bytesOut) * 8) / dt);
+        }
+
+        const rxBitsPerSecond =
+          monRx > 0
+            ? monRx
+            : queueRates.rxRate > 0
+              ? queueRates.rxRate
+              : prev && dt < 0.25
+                ? prev.rxRate
+                : deltaRx;
+        const txBitsPerSecond =
+          monTx > 0
+            ? monTx
+            : queueRates.txRate > 0
+              ? queueRates.txRate
+              : prev && dt < 0.25
+                ? prev.txRate
+                : deltaTx;
+
+        if (!prev || dt >= 0.25) {
+          sessionCache!.set(cacheKey, {
+            bytesIn: rxByte,
+            bytesOut: txByte,
+            timestamp: nowMs,
+            rxRate: rxBitsPerSecond,
+            txRate: txBitsPerSecond,
+          });
+        }
 
         return {
-          id: String(r['.id'] ?? idx),
+          id,
           name,
           service: String(r.service ?? 'pppoe'),
           callerId: String(r['caller-id'] ?? ''),
-          address: String(r.address ?? ''),
+          address,
           uptime: String(r.uptime ?? '0s'),
           encoding: String(r.encoding ?? ''),
           sessionId: String(r['session-id'] ?? ''),
           limitBytesIn: parseNum(r['limit-bytes-in']),
           limitBytesOut: parseNum(r['limit-bytes-out']),
-          rxByte: parseNum(dynIface?.['rx-byte']),
-          txByte: parseNum(dynIface?.['tx-byte']),
-          rxBitsPerSecond: parseNum(dynIface?.['rx-bits-per-second']),
-          txBitsPerSecond: parseNum(dynIface?.['tx-bits-per-second']),
+          rxByte,
+          txByte,
+          rxBitsPerSecond,
+          txBitsPerSecond,
           radius: parseBool(r.radius),
           comment: String(r.comment ?? ''),
         };
       });
+
+      for (const existingKey of Array.from(sessionCache.keys())) {
+        if (!seenKeys.has(existingKey)) {
+          sessionCache.delete(existingKey);
+        }
+      }
+
       res.json({ active });
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to load active PPPoE sessions' });
@@ -3484,6 +5207,896 @@ async function startServer() {
       res.json({ ok: true });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to delete PPPoE server' });
+    }
+  });
+
+  // Full OpenVPN (OVPN) Management
+  // Covers: Server config (/interface/ovpn-server/server), Server bindings (/interface/ovpn-server),
+  // Site-to-site client tunnels (/interface/ovpn-client), Active OVPN sessions (/ppp/active),
+  // OVPN secrets (/ppp/secret), Certificates (/certificate), and .ovpn profile exporter
+  async function loadOvpnLiveCollections(
+    s: StoredSession,
+    pppActiveRows: Array<Record<string, unknown>>,
+    bindingRows: Array<Record<string, unknown>>,
+    clientRows: Array<Record<string, unknown>>,
+    ifaceRows: Array<Record<string, unknown>>,
+    queueRows: Array<Record<string, unknown>>
+  ): Promise<{
+    active: OvpnActiveSession[];
+    bindings: OvpnServerBinding[];
+    clients: OvpnClientInterface[];
+  }> {
+    const params = getConnParams(s);
+    const ifaceMap = new Map<string, Record<string, unknown>>();
+    for (const ir of ifaceRows) {
+      const iname = String(ir.name ?? '');
+      if (iname) ifaceMap.set(iname, ir);
+    }
+
+    const { byName: queueByName, byIp: queueByIp } = buildQueueLookup(queueRows);
+    const ovpnActiveRows = pppActiveRows.filter(
+      (r) => String(r.service ?? '').trim().toLowerCase() === 'ovpn'
+    );
+
+    // Collect up to 12 interface names for instant live bps sampling
+    const monitorTargets: string[] = [];
+    const seenMonitor = new Set<string>();
+    const addMon = (name: string) => {
+      if (name && !seenMonitor.has(name) && monitorTargets.length < 12) {
+        seenMonitor.add(name);
+        monitorTargets.push(name);
+      }
+    };
+
+    for (const r of ovpnActiveRows) {
+      const uname = String(r.name ?? '');
+      const dyn =
+        ifaceMap.get(`<ovpn-${uname}>`) ||
+        ifaceMap.get(`ovpn-${uname}`) ||
+        ifaceMap.get(`<${uname}>`);
+      if (dyn?.name) addMon(String(dyn.name));
+    }
+    for (const cr of clientRows) {
+      if (!parseBool(cr.disabled) && cr.name) addMon(String(cr.name));
+    }
+    for (const br of bindingRows) {
+      if (!parseBool(br.disabled) && br.name) addMon(String(br.name));
+    }
+
+    const monitorMap = new Map<string, Record<string, unknown>>();
+    if (monitorTargets.length > 0) {
+      const monRes = await runRouterOSBatch(
+        params,
+        monitorTargets.map((name) => ({
+          path: '/interface/monitor-traffic',
+          args: { interface: name, once: '' },
+        }))
+      ).catch(() => []);
+      monRes.forEach((resItem, idx) => {
+        if (resItem.status === 'fulfilled' && resItem.value[0]) {
+          monitorMap.set(monitorTargets[idx], resItem.value[0]);
+        }
+      });
+    }
+
+    // 1. Active OVPN Sessions
+    const activeSeed = ovpnActiveRows.map((r, idx) => {
+      const id = String(r['.id'] ?? idx);
+      const name = String(r.name ?? '');
+      const address = String(r.address ?? '');
+      const dynIface =
+        ifaceMap.get(`<ovpn-${name}>`) ||
+        ifaceMap.get(`ovpn-${name}`) ||
+        ifaceMap.get(`<${name}>`);
+      const dynName = dynIface ? String(dynIface.name ?? '') : '';
+      const monRow = dynName ? monitorMap.get(dynName) : undefined;
+      const rxByte = parseNum(dynIface?.['rx-byte']);
+      const txByte = parseNum(dynIface?.['tx-byte']);
+      const nameLower = name.trim().toLowerCase();
+      const queueRow =
+        (nameLower &&
+          (queueByName.get(`<ovpn-${nameLower}>`) ||
+            queueByName.get(`ovpn-${nameLower}`) ||
+            queueByName.get(nameLower))) ||
+        (address ? queueByIp.get(address.trim()) : undefined);
+      const qRates = queueRow ? parseRouterOsRatePair(queueRow.rate) : { rxRate: 0, txRate: 0 };
+      const monRx = parseNum(monRow?.['rx-bits-per-second']);
+      const monTx = parseNum(monRow?.['tx-bits-per-second']);
+      return {
+        raw: r,
+        id,
+        name,
+        address,
+        rxByte,
+        txByte,
+        cacheKey: `${id}:${name}:${address}`,
+        bytesIn: rxByte,
+        bytesOut: txByte,
+        directRxBps: monRx > 0 ? monRx : qRates.rxRate,
+        directTxBps: monTx > 0 ? monTx : qRates.txRate,
+      };
+    });
+    const activeRateMap = computeCachedRates(ovpnActiveRateCache, s.id, activeSeed);
+    const active: OvpnActiveSession[] = activeSeed.map((item) => {
+      const rates = activeRateMap.get(item.cacheKey) || { rxRate: 0, txRate: 0 };
+      return {
+        id: item.id,
+        name: item.name,
+        service: String(item.raw.service ?? 'ovpn'),
+        callerId: String(item.raw['caller-id'] ?? ''),
+        address: item.address,
+        uptime: String(item.raw.uptime ?? '0s'),
+        encoding: String(item.raw.encoding ?? ''),
+        sessionId: String(item.raw['session-id'] ?? ''),
+        limitBytesIn: parseNum(item.raw['limit-bytes-in']),
+        limitBytesOut: parseNum(item.raw['limit-bytes-out']),
+        rxByte: item.rxByte,
+        txByte: item.txByte,
+        rxBitsPerSecond: rates.rxRate,
+        txBitsPerSecond: rates.txRate,
+        radius: parseBool(item.raw.radius),
+        comment: String(item.raw.comment ?? ''),
+      };
+    });
+
+    // 2. OVPN Server Bindings (/interface/ovpn-server)
+    const bindingSeed = bindingRows.map((br, idx) => {
+      const id = String(br['.id'] ?? idx);
+      const name = String(br.name ?? '');
+      const ifRow = ifaceMap.get(name);
+      const monRow = monitorMap.get(name);
+      const rxByte = parseNum(ifRow?.['rx-byte'] ?? br['rx-byte']);
+      const txByte = parseNum(ifRow?.['tx-byte'] ?? br['tx-byte']);
+      return {
+        raw: br,
+        ifRow,
+        id,
+        name,
+        rxByte,
+        txByte,
+        cacheKey: `${id}:${name}`,
+        bytesIn: rxByte,
+        bytesOut: txByte,
+        directRxBps: parseNum(monRow?.['rx-bits-per-second']),
+        directTxBps: parseNum(monRow?.['tx-bits-per-second']),
+      };
+    });
+    const bindingRateMap = computeCachedRates(ovpnBindingRateCache, s.id, bindingSeed);
+    const bindings: OvpnServerBinding[] = bindingSeed.map((item) => {
+      const rates = bindingRateMap.get(item.cacheKey) || { rxRate: 0, txRate: 0 };
+      return {
+        id: item.id,
+        name: item.name,
+        user: String(item.raw.user ?? ''),
+        clientAddress: String(item.raw['client-address'] ?? ''),
+        mtu: parseNum(item.raw.mtu, 1500),
+        running: parseBool(item.raw.running ?? item.ifRow?.running),
+        disabled: parseBool(item.raw.disabled ?? item.ifRow?.disabled),
+        dynamic: parseBool(item.raw.dynamic ?? item.ifRow?.dynamic),
+        comment: String(item.raw.comment ?? ''),
+        rxByte: item.rxByte,
+        txByte: item.txByte,
+        rxBitsPerSecond: rates.rxRate,
+        txBitsPerSecond: rates.txRate,
+      };
+    });
+
+    // 3. OVPN Client Interfaces (/interface/ovpn-client)
+    const clientSeed = clientRows.map((cr, idx) => {
+      const id = String(cr['.id'] ?? idx);
+      const name = String(cr.name ?? '');
+      const ifRow = ifaceMap.get(name);
+      const monRow = monitorMap.get(name);
+      const rxByte = parseNum(ifRow?.['rx-byte'] ?? cr['rx-byte']);
+      const txByte = parseNum(ifRow?.['tx-byte'] ?? cr['tx-byte']);
+      return {
+        raw: cr,
+        ifRow,
+        id,
+        name,
+        rxByte,
+        txByte,
+        cacheKey: `${id}:${name}`,
+        bytesIn: rxByte,
+        bytesOut: txByte,
+        directRxBps: parseNum(monRow?.['rx-bits-per-second']),
+        directTxBps: parseNum(monRow?.['tx-bits-per-second']),
+      };
+    });
+    const clientRateMap = computeCachedRates(ovpnClientRateCache, s.id, clientSeed);
+    const clients: OvpnClientInterface[] = clientSeed.map((item) => {
+      const rates = clientRateMap.get(item.cacheKey) || { rxRate: 0, txRate: 0 };
+      const protoRaw = String(item.raw.protocol ?? 'tcp').trim().toLowerCase();
+      const modeRaw = String(item.raw.mode ?? 'ip').trim().toLowerCase();
+      return {
+        id: item.id,
+        name: item.name,
+        connectTo: String(item.raw['connect-to'] ?? ''),
+        port: parseNum(item.raw.port, 1194),
+        mode: modeRaw === 'ethernet' ? 'ethernet' : 'ip',
+        protocol: protoRaw === 'udp' ? 'udp' : 'tcp',
+        user: String(item.raw.user ?? ''),
+        password: String(item.raw.password ?? ''),
+        profile: String(item.raw.profile ?? 'default'),
+        certificate: String(item.raw.certificate ?? 'none'),
+        verifyServerCertificate: parseBool(item.raw['verify-server-certificate']),
+        auth: String(item.raw.auth ?? 'sha1'),
+        cipher: String(item.raw.cipher ?? 'aes256-cbc'),
+        addDefaultRoute: parseBool(item.raw['add-default-route']),
+        routeNopull: parseBool(item.raw['route-nopull']),
+        usePeerDns: parseBool(item.raw['use-peer-dns']),
+        running: parseBool(item.raw.running ?? item.ifRow?.running),
+        disabled: parseBool(item.raw.disabled ?? item.ifRow?.disabled),
+        comment: String(item.raw.comment ?? ''),
+        rxByte: item.rxByte,
+        txByte: item.txByte,
+        rxBitsPerSecond: rates.rxRate,
+        txBitsPerSecond: rates.txRate,
+      };
+    });
+
+    return { active, bindings, clients };
+  }
+
+  app.get('/api/router/:sessionId/ovpn/overview', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const params = getConnParams(s);
+      const [
+        srvSettled,
+        bindingSettled,
+        clientSettled,
+        secretSettled,
+        pppActiveSettled,
+        profileSettled,
+        poolSettled,
+        certSettled,
+        ifaceSettled,
+        queueSettled,
+      ] = await runRouterOSBatch(params, [
+        { path: '/interface/ovpn-server/server/print' },
+        { path: '/interface/ovpn-server/print' },
+        { path: '/interface/ovpn-client/print' },
+        { path: '/ppp/secret/print' },
+        { path: '/ppp/active/print' },
+        { path: '/ppp/profile/print' },
+        { path: '/ip/pool/print' },
+        { path: '/certificate/print' },
+        { path: '/interface/print' },
+        { path: '/queue/simple/print' },
+      ]);
+
+      if (srvSettled.status === 'rejected' && secretSettled.status === 'rejected') {
+        throw srvSettled.reason;
+      }
+
+      const srvRows = srvSettled.status === 'fulfilled' ? srvSettled.value : [];
+      const bindingRows = bindingSettled.status === 'fulfilled' ? bindingSettled.value : [];
+      const clientRows = clientSettled.status === 'fulfilled' ? clientSettled.value : [];
+      const secretRows = secretSettled.status === 'fulfilled' ? secretSettled.value : [];
+      const pppActiveRows = pppActiveSettled.status === 'fulfilled' ? pppActiveSettled.value : [];
+      const profileRows = profileSettled.status === 'fulfilled' ? profileSettled.value : [];
+      const poolRows = poolSettled.status === 'fulfilled' ? poolSettled.value : [];
+      const certRows = certSettled.status === 'fulfilled' ? certSettled.value : [];
+      const ifaceRows = ifaceSettled.status === 'fulfilled' ? ifaceSettled.value : [];
+      const queueRows = queueSettled.status === 'fulfilled' ? queueSettled.value : [];
+
+      const { active, bindings, clients } = await loadOvpnLiveCollections(
+        s,
+        pppActiveRows,
+        bindingRows,
+        clientRows,
+        ifaceRows,
+        queueRows
+      );
+
+      const secrets: PppoeSecret[] = secretRows
+        .filter((r) => {
+          const svc = String(r.service ?? 'any').trim().toLowerCase();
+          return svc === 'ovpn' || svc === 'any';
+        })
+        .map((r, idx) => ({
+          id: String(r['.id'] ?? idx),
+          name: String(r.name ?? ''),
+          password: String(r.password ?? ''),
+          service: String(r.service ?? 'ovpn'),
+          profile: String(r.profile ?? 'default'),
+          callerId: String(r['caller-id'] ?? ''),
+          localAddress: String(r['local-address'] ?? ''),
+          remoteAddress: String(r['remote-address'] ?? ''),
+          routes: String(r.routes ?? ''),
+          limitBytesIn: parseNum(r['limit-bytes-in']),
+          limitBytesOut: parseNum(r['limit-bytes-out']),
+          lastLoggedOut: String(r['last-logged-out'] ?? ''),
+          lastCallerId: String(r['last-caller-id'] ?? ''),
+          comment: String(r.comment ?? ''),
+          disabled: parseBool(r.disabled),
+        }));
+
+      const profiles: PppoeProfile[] = profileRows.map((r, idx) => ({
+        id: String(r['.id'] ?? idx),
+        name: String(r.name ?? ''),
+        localAddress: String(r['local-address'] ?? ''),
+        remoteAddress: String(r['remote-address'] ?? ''),
+        dnsServer: String(r['dns-server'] ?? ''),
+        rateLimit: String(r['rate-limit'] ?? ''),
+        onlyOne: String(r['only-one'] ?? 'default'),
+        useEncryption: String(r['use-encryption'] ?? 'default'),
+        changeTcpMss: String(r['change-tcp-mss'] ?? 'default'),
+        parentQueue: String(r['parent-queue'] ?? 'none'),
+        comment: String(r.comment ?? ''),
+      }));
+
+      const pools: IpPool[] = poolRows.map((r, idx) => ({
+        id: String(r['.id'] ?? idx),
+        name: String(r.name ?? ''),
+        ranges: String(r.ranges ?? ''),
+      }));
+
+      const certificates: RouterCertificate[] = certRows.map((c, idx) => ({
+        id: String(c['.id'] ?? idx),
+        name: String(c.name ?? ''),
+        commonName: String(c['common-name'] ?? ''),
+        fingerprint: String(c.fingerprint ?? ''),
+        keySize: String(c['key-size'] ?? ''),
+        daysValid: parseNum(c['days-valid'], 365),
+        invalidAfter: String(c['invalid-after'] ?? ''),
+        trusted: parseBool(c.trusted),
+        ca: parseBool(c.ca),
+        privateKey: parseBool(c['private-key']),
+        keyUsage: String(c['key-usage'] ?? ''),
+      }));
+
+      const payload: OvpnOverviewData = {
+        server: mapOvpnServerConfig(srvRows[0]),
+        bindings,
+        clients,
+        secrets,
+        active,
+        profiles,
+        pools,
+        certificates,
+      };
+      res.json(payload);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to load OpenVPN configuration from router',
+      });
+    }
+  });
+
+  app.get('/api/router/:sessionId/ovpn/live', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const params = getConnParams(s);
+      const [pppActiveSettled, bindingSettled, clientSettled, ifaceSettled, queueSettled] =
+        await runRouterOSBatch(params, [
+          { path: '/ppp/active/print' },
+          { path: '/interface/ovpn-server/print' },
+          { path: '/interface/ovpn-client/print' },
+          { path: '/interface/print' },
+          { path: '/queue/simple/print' },
+        ]);
+      if (pppActiveSettled.status === 'rejected') {
+        throw pppActiveSettled.reason;
+      }
+      const live = await loadOvpnLiveCollections(
+        s,
+        pppActiveSettled.value,
+        bindingSettled.status === 'fulfilled' ? bindingSettled.value : [],
+        clientSettled.status === 'fulfilled' ? clientSettled.value : [],
+        ifaceSettled.status === 'fulfilled' ? ifaceSettled.value : [],
+        queueSettled.status === 'fulfilled' ? queueSettled.value : []
+      );
+      res.json(live);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to poll live OpenVPN tunnels',
+      });
+    }
+  });
+
+  app.put('/api/router/:sessionId/ovpn/server', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const params = getConnParams(s);
+      const b = req.body || {};
+
+      const baseArgs: Record<string, string> = {};
+      if (typeof b.enabled === 'boolean') baseArgs.enabled = b.enabled ? 'yes' : 'no';
+      if (b.port !== undefined) {
+        const port = Math.min(65535, Math.max(1, Math.floor(parseNum(b.port, 1194))));
+        baseArgs.port = String(port);
+      }
+      if (b.mode === 'ip' || b.mode === 'ethernet') baseArgs.mode = b.mode;
+      if (typeof b.defaultProfile === 'string' && b.defaultProfile.trim()) {
+        baseArgs['default-profile'] = b.defaultProfile.trim();
+      }
+      if (typeof b.certificate === 'string' && b.certificate.trim()) {
+        baseArgs.certificate = b.certificate.trim();
+      }
+      if (typeof b.requireClientCertificate === 'boolean') {
+        baseArgs['require-client-certificate'] = b.requireClientCertificate ? 'yes' : 'no';
+      }
+      if (typeof b.auth === 'string' && b.auth.trim()) baseArgs.auth = b.auth.trim();
+      if (typeof b.cipher === 'string' && b.cipher.trim()) baseArgs.cipher = b.cipher.trim();
+      if (b.netmask !== undefined) {
+        const nm = Math.min(32, Math.max(8, Math.floor(parseNum(b.netmask, 24))));
+        baseArgs.netmask = String(nm);
+      }
+      if (typeof b.keepaliveTimeout === 'string' && b.keepaliveTimeout.trim()) {
+        baseArgs['keepalive-timeout'] = b.keepaliveTimeout.trim();
+      }
+      if (b.maxMtu !== undefined) {
+        const mtu = Math.min(9000, Math.max(576, Math.floor(parseNum(b.maxMtu, 1500))));
+        baseArgs['max-mtu'] = String(mtu);
+      }
+
+      const v7Args: Record<string, string> = { ...baseArgs };
+      if (b.protocol === 'tcp' || b.protocol === 'udp') v7Args.protocol = b.protocol;
+      if (typeof b.tlsVersion === 'string' && b.tlsVersion.trim()) {
+        v7Args['tls-version'] = b.tlsVersion.trim();
+      }
+      if (typeof b.redirectGateway === 'string' && b.redirectGateway.trim()) {
+        v7Args['redirect-gateway'] = b.redirectGateway.trim();
+      }
+      if (typeof b.pushRoutes === 'string') {
+        v7Args['push-routes'] = b.pushRoutes.trim();
+      }
+
+      try {
+        await runRouterOSCommand(params, '/interface/ovpn-server/server/set', v7Args);
+      } catch {
+        // Fallback cleanly for RouterOS v6 which does not accept v7-specific OVPN server fields
+        await runRouterOSCommand(params, '/interface/ovpn-server/server/set', baseArgs);
+      }
+
+      const updatedRows = await runRouterOSCommand(params, '/interface/ovpn-server/server/print');
+      res.json({ ok: true, server: mapOvpnServerConfig(updatedRows[0]) });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to update OpenVPN server settings',
+      });
+    }
+  });
+
+  app.delete('/api/router/:sessionId/ovpn/active/:id', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      await runRouterOSCommand(getConnParams(s), '/ppp/active/remove', { '.id': req.params.id });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to disconnect OpenVPN client',
+      });
+    }
+  });
+
+  // OVPN User Secrets (/ppp/secret with service=ovpn)
+  app.post('/api/router/:sessionId/ovpn/secrets', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const b = req.body || {};
+      const name = String(b.name || '').trim();
+      if (!name) {
+        res.status(400).json({ error: 'OpenVPN username is required.' });
+        return;
+      }
+      const args: Record<string, string> = {
+        name,
+        password: String(b.password ?? ''),
+        service: String(b.service || 'ovpn').trim() || 'ovpn',
+        profile: String(b.profile || 'default').trim() || 'default',
+      };
+      if (b.callerId) args['caller-id'] = String(b.callerId).trim();
+      if (b.localAddress) args['local-address'] = String(b.localAddress).trim();
+      if (b.remoteAddress) args['remote-address'] = String(b.remoteAddress).trim();
+      if (b.routes) args.routes = String(b.routes).trim();
+      if (Number(b.limitBytesIn) > 0) args['limit-bytes-in'] = String(Math.floor(Number(b.limitBytesIn)));
+      if (Number(b.limitBytesOut) > 0) args['limit-bytes-out'] = String(Math.floor(Number(b.limitBytesOut)));
+      if (b.comment) args.comment = String(b.comment).trim();
+      if (b.disabled) args.disabled = 'yes';
+      await runRouterOSCommand(getConnParams(s), '/ppp/secret/add', args);
+      res.status(201).json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to create OpenVPN user secret',
+      });
+    }
+  });
+
+  app.put('/api/router/:sessionId/ovpn/secrets/:id', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const b = req.body || {};
+      const args: Record<string, string> = { '.id': req.params.id };
+      if (typeof b.name === 'string' && b.name.trim()) args.name = b.name.trim();
+      if (typeof b.password === 'string') args.password = b.password;
+      if (typeof b.service === 'string') args.service = b.service.trim() || 'ovpn';
+      if (typeof b.profile === 'string') args.profile = b.profile.trim() || 'default';
+      if (typeof b.callerId === 'string') args['caller-id'] = b.callerId.trim();
+      if (typeof b.localAddress === 'string') args['local-address'] = b.localAddress.trim();
+      if (typeof b.remoteAddress === 'string') args['remote-address'] = b.remoteAddress.trim();
+      if (typeof b.routes === 'string') args.routes = b.routes.trim();
+      if (typeof b.limitBytesIn === 'number')
+        args['limit-bytes-in'] = String(Math.max(0, Math.floor(b.limitBytesIn)));
+      if (typeof b.limitBytesOut === 'number')
+        args['limit-bytes-out'] = String(Math.max(0, Math.floor(b.limitBytesOut)));
+      if (typeof b.comment === 'string') args.comment = b.comment.trim();
+      if (typeof b.disabled === 'boolean') args.disabled = b.disabled ? 'yes' : 'no';
+      await runRouterOSCommand(getConnParams(s), '/ppp/secret/set', args);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to update OpenVPN user secret',
+      });
+    }
+  });
+
+  app.delete('/api/router/:sessionId/ovpn/secrets/:id', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      await runRouterOSCommand(getConnParams(s), '/ppp/secret/remove', { '.id': req.params.id });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to delete OpenVPN user secret',
+      });
+    }
+  });
+
+  // Static OVPN Server Bindings (/interface/ovpn-server)
+  app.post('/api/router/:sessionId/ovpn/bindings', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const b = req.body || {};
+      const name = String(b.name || '').trim();
+      const user = String(b.user || '').trim();
+      if (!name || !user) {
+        res.status(400).json({ error: 'Binding interface name and OVPN username are required.' });
+        return;
+      }
+      const args: Record<string, string> = {
+        name,
+        user,
+        disabled: b.disabled ? 'yes' : 'no',
+      };
+      if (b.comment) args.comment = String(b.comment).trim();
+      await runRouterOSCommand(getConnParams(s), '/interface/ovpn-server/add', args);
+      res.status(201).json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to create OpenVPN server binding',
+      });
+    }
+  });
+
+  app.put('/api/router/:sessionId/ovpn/bindings/:id', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const b = req.body || {};
+      const args: Record<string, string> = { '.id': req.params.id };
+      if (typeof b.name === 'string' && b.name.trim()) args.name = b.name.trim();
+      if (typeof b.user === 'string' && b.user.trim()) args.user = b.user.trim();
+      if (typeof b.comment === 'string') args.comment = b.comment.trim();
+      if (typeof b.disabled === 'boolean') args.disabled = b.disabled ? 'yes' : 'no';
+      await runRouterOSCommand(getConnParams(s), '/interface/ovpn-server/set', args);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to update OpenVPN server binding',
+      });
+    }
+  });
+
+  app.delete('/api/router/:sessionId/ovpn/bindings/:id', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      await runRouterOSCommand(getConnParams(s), '/interface/ovpn-server/remove', {
+        '.id': req.params.id,
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to delete OpenVPN server binding',
+      });
+    }
+  });
+
+  // Site-to-Site OVPN Client Tunnels (/interface/ovpn-client)
+  app.post('/api/router/:sessionId/ovpn/clients', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const params = getConnParams(s);
+      const b = req.body || {};
+      const name = String(b.name || '').trim();
+      const connectTo = String(b.connectTo || '').trim();
+      const user = String(b.user || '').trim();
+      if (!name || !connectTo || !user) {
+        res.status(400).json({
+          error: 'Interface name, remote host (connect-to), and username are required.',
+        });
+        return;
+      }
+      const baseArgs: Record<string, string> = {
+        name,
+        'connect-to': connectTo,
+        port: String(Math.min(65535, Math.max(1, Math.floor(parseNum(b.port, 1194))))),
+        mode: b.mode === 'ethernet' ? 'ethernet' : 'ip',
+        user,
+        password: String(b.password ?? ''),
+        profile: String(b.profile || 'default').trim() || 'default',
+        auth: String(b.auth || 'sha256').trim() || 'sha256',
+        cipher: String(b.cipher || 'aes256-cbc').trim() || 'aes256-cbc',
+        'add-default-route': b.addDefaultRoute ? 'yes' : 'no',
+        disabled: b.disabled ? 'yes' : 'no',
+      };
+      if (b.certificate && String(b.certificate).trim() && b.certificate !== 'none') {
+        baseArgs.certificate = String(b.certificate).trim();
+      }
+      if (b.comment) baseArgs.comment = String(b.comment).trim();
+
+      const v7Args: Record<string, string> = {
+        ...baseArgs,
+        protocol: b.protocol === 'udp' ? 'udp' : 'tcp',
+        'verify-server-certificate': b.verifyServerCertificate ? 'yes' : 'no',
+        'route-nopull': b.routeNopull ? 'yes' : 'no',
+        'use-peer-dns': b.usePeerDns ? 'yes' : 'no',
+      };
+
+      try {
+        await runRouterOSCommand(params, '/interface/ovpn-client/add', v7Args);
+      } catch {
+        await runRouterOSCommand(params, '/interface/ovpn-client/add', baseArgs);
+      }
+      res.status(201).json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to create OpenVPN client tunnel',
+      });
+    }
+  });
+
+  app.put('/api/router/:sessionId/ovpn/clients/:id', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const params = getConnParams(s);
+      const b = req.body || {};
+      const baseArgs: Record<string, string> = { '.id': req.params.id };
+      if (typeof b.name === 'string' && b.name.trim()) baseArgs.name = b.name.trim();
+      if (typeof b.connectTo === 'string' && b.connectTo.trim())
+        baseArgs['connect-to'] = b.connectTo.trim();
+      if (b.port !== undefined) {
+        baseArgs.port = String(Math.min(65535, Math.max(1, Math.floor(parseNum(b.port, 1194)))));
+      }
+      if (b.mode === 'ip' || b.mode === 'ethernet') baseArgs.mode = b.mode;
+      if (typeof b.user === 'string' && b.user.trim()) baseArgs.user = b.user.trim();
+      if (typeof b.password === 'string' && b.password.length > 0) baseArgs.password = b.password;
+      if (typeof b.profile === 'string' && b.profile.trim()) baseArgs.profile = b.profile.trim();
+      if (typeof b.certificate === 'string' && b.certificate.trim())
+        baseArgs.certificate = b.certificate.trim();
+      if (typeof b.auth === 'string' && b.auth.trim()) baseArgs.auth = b.auth.trim();
+      if (typeof b.cipher === 'string' && b.cipher.trim()) baseArgs.cipher = b.cipher.trim();
+      if (typeof b.addDefaultRoute === 'boolean')
+        baseArgs['add-default-route'] = b.addDefaultRoute ? 'yes' : 'no';
+      if (typeof b.comment === 'string') baseArgs.comment = b.comment.trim();
+      if (typeof b.disabled === 'boolean') baseArgs.disabled = b.disabled ? 'yes' : 'no';
+
+      const v7Args: Record<string, string> = { ...baseArgs };
+      if (b.protocol === 'tcp' || b.protocol === 'udp') v7Args.protocol = b.protocol;
+      if (typeof b.verifyServerCertificate === 'boolean') {
+        v7Args['verify-server-certificate'] = b.verifyServerCertificate ? 'yes' : 'no';
+      }
+      if (typeof b.routeNopull === 'boolean') {
+        v7Args['route-nopull'] = b.routeNopull ? 'yes' : 'no';
+      }
+      if (typeof b.usePeerDns === 'boolean') {
+        v7Args['use-peer-dns'] = b.usePeerDns ? 'yes' : 'no';
+      }
+
+      try {
+        await runRouterOSCommand(params, '/interface/ovpn-client/set', v7Args);
+      } catch {
+        await runRouterOSCommand(params, '/interface/ovpn-client/set', baseArgs);
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to update OpenVPN client tunnel',
+      });
+    }
+  });
+
+  app.delete('/api/router/:sessionId/ovpn/clients/:id', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      await runRouterOSCommand(getConnParams(s), '/interface/ovpn-client/remove', {
+        '.id': req.params.id,
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to delete OpenVPN client tunnel',
+      });
+    }
+  });
+
+  // Generate & sign a RouterOS Certificate (CA / Server / Client)
+  app.post('/api/router/:sessionId/ovpn/certificates/generate', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const params = getConnParams(s);
+      const b = req.body || {};
+      const name = String(b.name || '').trim().replace(/[^a-zA-Z0-9._-]/g, '');
+      const commonName = sanitizeOvpnDirectiveLine(b.commonName || name);
+      const role = b.role === 'ca' || b.role === 'client' ? b.role : 'server';
+      const keySize = ['2048', '4096'].includes(String(b.keySize)) ? String(b.keySize) : '2048';
+      const daysValid = Math.min(3650, Math.max(30, Math.floor(parseNum(b.daysValid, 1825))));
+
+      if (!name || !commonName) {
+        res.status(400).json({ error: 'Certificate name and common name are required.' });
+        return;
+      }
+
+      const keyUsage =
+        role === 'ca'
+          ? 'key-cert-sign,crl-sign'
+          : role === 'server'
+            ? 'digital-signature,key-encipherment,tls-server'
+            : 'tls-client';
+
+      await runRouterOSCommand(params, '/certificate/add', {
+        name,
+        'common-name': commonName,
+        'key-size': keySize,
+        'days-valid': String(daysValid),
+        'key-usage': keyUsage,
+      });
+
+      const signArgs: Record<string, string> = {
+        numbers: name,
+      };
+      if (role !== 'ca' && b.caName && String(b.caName).trim()) {
+        signArgs.ca = String(b.caName).trim();
+      }
+      if (role === 'ca') {
+        signArgs['ca-crl-host'] = s.host;
+      }
+
+      try {
+        await runRouterOSCommand(params, '/certificate/sign', signArgs);
+      } catch {
+        // Retry without optional ca-crl-host if RouterOS rejects host format
+        await runRouterOSCommand(params, '/certificate/sign', {
+          numbers: name,
+          ...(role !== 'ca' && b.caName ? { ca: String(b.caName).trim() } : {}),
+        });
+      }
+
+      const certs = await runRouterOSCommand(params, '/certificate/print');
+      const created = certs.find((c) => String(c.name ?? '') === name);
+      res.status(201).json({
+        ok: true,
+        ...(created
+          ? {
+              certificate: {
+                id: String(created['.id'] ?? name),
+                name: String(created.name ?? name),
+                commonName: String(created['common-name'] ?? commonName),
+                fingerprint: String(created.fingerprint ?? ''),
+                keySize: String(created['key-size'] ?? keySize),
+                daysValid: parseNum(created['days-valid'], daysValid),
+                invalidAfter: String(created['invalid-after'] ?? ''),
+                trusted: parseBool(created.trusted),
+                ca: parseBool(created.ca),
+                privateKey: parseBool(created['private-key']),
+                keyUsage: String(created['key-usage'] ?? keyUsage),
+              } satisfies RouterCertificate,
+            }
+          : {}),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to generate certificate on RouterOS',
+      });
+    }
+  });
+
+  // Build standards-compliant .ovpn Client Config
+  app.post('/api/router/:sessionId/ovpn/export-config', async (req, res) => {
+    try {
+      const s = getStoredSession(req.params.sessionId);
+      const b = req.body || {};
+
+      let liveServer: OvpnServerConfig | null = null;
+      try {
+        const srvRows = await runRouterOSCommand(
+          getConnParams(s),
+          '/interface/ovpn-server/server/print'
+        );
+        if (srvRows[0]) liveServer = mapOvpnServerConfig(srvRows[0]);
+      } catch {
+        // Use caller-supplied settings or defaults if server query fails
+      }
+
+      const remoteHost = sanitizeOvpnDirectiveLine(b.remoteHost || s.host);
+      if (!remoteHost) {
+        res.status(400).json({ error: 'Remote server host or IP is required.' });
+        return;
+      }
+
+      const port = Math.min(
+        65535,
+        Math.max(1, Math.floor(parseNum(b.port, liveServer?.port ?? 1194)))
+      );
+      const protocol =
+        b.protocol === 'udp' || (!b.protocol && liveServer?.protocol === 'udp') ? 'udp' : 'tcp';
+      const mode =
+        b.mode === 'ethernet' || (!b.mode && liveServer?.mode === 'ethernet') ? 'ethernet' : 'ip';
+
+      const ovpnCipher = routerOsCipherToOpenVpn(liveServer?.cipher || 'aes256-cbc');
+      const ovpnAuth = routerOsAuthToOpenVpn(liveServer?.auth || 'sha256');
+      const username = sanitizeOvpnDirectiveLine(b.username || '');
+      const sanitizePemBlock = (raw: unknown): string =>
+        String(raw ?? '')
+          .replace(/<\/?(?:ca|cert|key|tls-auth|tls-crypt)[^>]*>/gi, '')
+          .trim();
+      const caCertPem = sanitizePemBlock(b.caCertPem);
+      const clientCertPem = sanitizePemBlock(b.clientCertPem);
+      const clientKeyPem = sanitizePemBlock(b.clientKeyPem);
+
+      const lines: string[] = [
+        `# MikroMon OpenVPN Client Configuration`,
+        `# Router: ${sanitizeOvpnDirectiveLine(s.sessionName)} (${remoteHost})`,
+        ...(username ? [`# Account: ${username}`] : []),
+        `client`,
+        `dev ${mode === 'ethernet' ? 'tap' : 'tun'}`,
+        `proto ${protocol === 'udp' ? 'udp' : 'tcp-client'}`,
+        `remote ${remoteHost} ${port}`,
+        `resolv-retry infinite`,
+        `nobind`,
+        `persist-key`,
+        `persist-tun`,
+        `remote-cert-tls server`,
+        `auth ${ovpnAuth}`,
+        `cipher ${ovpnCipher}`,
+        `data-ciphers ${ovpnCipher}:AES-256-GCM:AES-128-GCM:AES-256-CBC:AES-128-CBC`,
+        `auth-user-pass`,
+        `verb 3`,
+      ];
+
+      if (b.redirectGateway) {
+        lines.push(`redirect-gateway def1`);
+      }
+
+      if (typeof b.customRoutes === 'string' && b.customRoutes.trim()) {
+        for (const rawLine of b.customRoutes.split(/[\r\n,]+/)) {
+          const clean = sanitizeOvpnDirectiveLine(rawLine);
+          if (/^\d{1,3}(?:\.\d{1,3}){3}\s+\d{1,3}(?:\.\d{1,3}){3}$/.test(clean)) {
+            lines.push(`route ${clean}`);
+          }
+        }
+      }
+
+      if (caCertPem) {
+        lines.push('', '<ca>', caCertPem, '</ca>');
+      }
+      if (clientCertPem && clientKeyPem) {
+        lines.push('', '<cert>', clientCertPem, '</cert>', '', '<key>', clientKeyPem, '</key>');
+      }
+
+      const safeUserSlug = (username || s.sessionName || 'client')
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]+/g, '-')
+        .replace(/^-|-$/g, '');
+      res.json({
+        filename: `${safeUserSlug || 'router'}-mikromon.ovpn`,
+        content: `${lines.join('\n')}\n`,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to build OpenVPN profile',
+      });
     }
   });
 

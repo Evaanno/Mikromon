@@ -4,6 +4,8 @@ import {
   ArrowLeft,
   BarChart3,
   Cable,
+  Database,
+  Gauge,
   KeyRound,
   Layers,
   LayoutDashboard,
@@ -16,6 +18,7 @@ import {
   Printer,
   Radio,
   Router,
+  ShieldCheck,
   Sliders,
   Sun,
   UserCog,
@@ -29,12 +32,12 @@ import { BandwidthMonitorView } from './components/BandwidthMonitorView';
 import { CreateProfileModal } from './components/CreateProfileModal';
 import { DashboardView } from './components/DashboardView';
 import { HotspotUsersView } from './components/HotspotUsersView';
+import { IpPoolMonitorView } from './components/IpPoolMonitorView';
 import { MOTION_EASE, PageTransition } from './components/MotionPrimitives';
-import {
-  NetworkClientsView,
-  type NetworkClientTab,
-} from './components/NetworkClientsView';
+import { NetworkClientsView, type NetworkClientTab } from './components/NetworkClientsView';
+import { OvpnManagementView } from './components/OvpnManagementView';
 import { PppoeManagementView } from './components/PppoeManagementView';
+import { QueueManagerView } from './components/QueueManagerView';
 import { RouterGateView } from './components/RouterGateView';
 import { RouterSessionsView } from './components/RouterSessionsView';
 import { SalesReportView } from './components/SalesReportView';
@@ -59,9 +62,12 @@ type NavTab =
   | 'users'
   | 'active'
   | 'pppoe'
+  | 'ovpn'
   | 'vouchers'
   | 'bandwidth'
+  | 'queues'
   | 'network'
+  | 'pools'
   | 'reports'
   | 'sessions';
 
@@ -71,9 +77,12 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; shortLabel: string; icon: ty
   { id: 'users', label: 'Hotspot Users', shortLabel: 'Users', icon: Users },
   { id: 'active', label: 'Active Sessions', shortLabel: 'Online', icon: Radio },
   { id: 'pppoe', label: 'PPPoE Manager', shortLabel: 'PPPoE', icon: Cable },
+  { id: 'ovpn', label: 'OpenVPN Manager', shortLabel: 'OVPN', icon: ShieldCheck },
   { id: 'vouchers', label: 'Voucher Studio', shortLabel: 'Vouchers', icon: Printer },
   { id: 'bandwidth', label: 'Bandwidth Monitor', shortLabel: 'Traffic', icon: Activity },
+  { id: 'queues', label: 'Queue Manager', shortLabel: 'Queues', icon: Gauge },
   { id: 'network', label: 'Network & MAC Cookies', shortLabel: 'Network', icon: Network },
+  { id: 'pools', label: 'IP Pool Tracker', shortLabel: 'IP Pools', icon: Database },
   { id: 'reports', label: 'Sales Report', shortLabel: 'Sales', icon: BarChart3 },
   { id: 'sessions', label: 'Router Settings', shortLabel: 'Routers', icon: Sliders },
 ];
@@ -169,8 +178,8 @@ export default function App() {
     }
   }, [authUser]);
 
-  const loadOverview = useCallback(async (sessionId: string) => {
-    setOverviewLoading(true);
+  const loadOverview = useCallback(async (sessionId: string, silent = false) => {
+    if (!silent) setOverviewLoading(true);
     try {
       const data = await mikrotikApi.getOverview(sessionId);
       setOverview(data);
@@ -214,7 +223,7 @@ export default function App() {
     } catch (err) {
       setOverviewError(err instanceof Error ? err.message : 'Unable to reach router session');
     } finally {
-      setOverviewLoading(false);
+      if (!silent) setOverviewLoading(false);
     }
   }, []);
 
@@ -283,8 +292,10 @@ export default function App() {
     });
   }, []);
 
+  const trafficTabVisible = activeTab === 'dashboard' || activeTab === 'bandwidth';
+
   useEffect(() => {
-    if (!authUser || !activeSessionId) return;
+    if (!authUser || !activeSessionId || !trafficTabVisible) return;
     let cancelled = false;
     const seedSamples = async () => {
       try {
@@ -304,13 +315,13 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [authUser, activeSessionId, selectedInterface, appendInterfaceHistory]);
+  }, [authUser, activeSessionId, selectedInterface, trafficTabVisible, appendInterfaceHistory]);
 
   useEffect(() => {
-    if (!authUser || !activeSessionId || !isPolling) return;
+    if (!authUser || !activeSessionId || !isPolling || !trafficTabVisible) return;
     let cancelled = false;
     const tickTraffic = async () => {
-      if (trafficPollInFlightRef.current) return;
+      if (document.visibilityState === 'hidden' || trafficPollInFlightRef.current) return;
       trafficPollInFlightRef.current = true;
       try {
         const includeResource =
@@ -346,6 +357,7 @@ export default function App() {
     authUser,
     activeSessionId,
     isPolling,
+    trafficTabVisible,
     pollIntervalMs,
     selectedInterface,
     resourcesAutoRefresh,
@@ -364,7 +376,7 @@ export default function App() {
     }
     let cancelled = false;
     const tickResources = async () => {
-      if (resourcePollInFlightRef.current) return;
+      if (document.visibilityState === 'hidden' || resourcePollInFlightRef.current) return;
       resourcePollInFlightRef.current = true;
       try {
         const res = await mikrotikApi.getSystemResources(activeSessionId);
@@ -638,7 +650,7 @@ export default function App() {
       <div className="relative min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
         <WaveBackground variant={waveVariant} />
 
-        <AnimatePresence mode="wait">
+        <div>
           {!authUser ? (
             <PageTransition transitionKey="stage-auth" className="relative z-10 min-h-screen">
               <SignInView
@@ -776,133 +788,150 @@ export default function App() {
                     )}
                   </AnimatePresence>
 
-                  <AnimatePresence mode="wait">
-                    <PageTransition transitionKey={`tab-${activeTab}-${activeSessionId}`}>
-                      {activeTab === 'dashboard' && (
-                        <DashboardView
-                          session={currentSession}
-                          overview={overview}
-                          loading={overviewLoading}
-                          samples={samples}
-                          interfaces={interfaces}
-                          selectedInterface={selectedInterface}
-                          onSelectInterface={handleSelectInterface}
-                          isPolling={isPolling}
-                          onTogglePolling={() => setIsPolling((p) => !p)}
-                          pollIntervalMs={pollIntervalMs}
-                          onChangeInterval={setPollIntervalMs}
-                          resourcesAutoRefresh={resourcesAutoRefresh}
-                          onToggleResourcesAutoRefresh={() => setResourcesAutoRefresh((v) => !v)}
-                          resourceLastUpdated={resourceLastUpdated}
-                          onNavigate={(tab) => setActiveTab(tab)}
-                          onOpenCookies={() => {
-                            setNetworkTab('cookies');
-                            setActiveTab('network');
-                          }}
-                          detectingWan={detectingWan}
-                          savingWan={savingWan}
-                          onAutoDetectWan={handleAutoDetectWan}
-                          onSaveManualWan={handleSaveManualWan}
-                          onCreateProfile={() => setCreateProfileOpen(true)}
-                          onRefresh={() => loadOverview(activeSessionId)}
-                        />
-                      )}
+                  <PageTransition transitionKey={`tab-${activeTab}-${activeSessionId}`}>
+                    {activeTab === 'dashboard' && (
+                      <DashboardView
+                        session={currentSession}
+                        overview={overview}
+                        loading={overviewLoading}
+                        samples={samples}
+                        interfaces={interfaces}
+                        selectedInterface={selectedInterface}
+                        onSelectInterface={handleSelectInterface}
+                        isPolling={isPolling}
+                        onTogglePolling={() => setIsPolling((p) => !p)}
+                        pollIntervalMs={pollIntervalMs}
+                        onChangeInterval={setPollIntervalMs}
+                        resourcesAutoRefresh={resourcesAutoRefresh}
+                        onToggleResourcesAutoRefresh={() => setResourcesAutoRefresh((v) => !v)}
+                        resourceLastUpdated={resourceLastUpdated}
+                        onNavigate={(tab) => setActiveTab(tab)}
+                        onOpenCookies={() => {
+                          setNetworkTab('cookies');
+                          setActiveTab('network');
+                        }}
+                        detectingWan={detectingWan}
+                        savingWan={savingWan}
+                        onAutoDetectWan={handleAutoDetectWan}
+                        onSaveManualWan={handleSaveManualWan}
+                        onCreateProfile={() => setCreateProfileOpen(true)}
+                        onRefresh={() => loadOverview(activeSessionId, true)}
+                      />
+                    )}
 
-                      {activeTab === 'profiles' && (
-                        <UserProfilesView
-                          session={currentSession}
-                          refreshKey={profileRefreshKey}
-                          onProfilesChanged={() => loadOverview(activeSessionId)}
-                        />
-                      )}
+                    {activeTab === 'profiles' && (
+                      <UserProfilesView
+                        session={currentSession}
+                        refreshKey={profileRefreshKey}
+                        onProfilesChanged={() => loadOverview(activeSessionId, true)}
+                      />
+                    )}
 
-                      {activeTab === 'users' && (
-                        <HotspotUsersView
-                          session={currentSession}
-                          refreshKey={profileRefreshKey}
-                          onCreateProfile={() => setCreateProfileOpen(true)}
-                          onSendToPrint={handleSendToPrint}
-                          onUsersChanged={() => loadOverview(activeSessionId)}
-                        />
-                      )}
+                    {activeTab === 'users' && (
+                      <HotspotUsersView
+                        session={currentSession}
+                        refreshKey={profileRefreshKey}
+                        onCreateProfile={() => setCreateProfileOpen(true)}
+                        onSendToPrint={handleSendToPrint}
+                        onUsersChanged={() => loadOverview(activeSessionId, true)}
+                      />
+                    )}
 
-                      {activeTab === 'active' && (
-                        <ActiveSessionsView
-                          sessionId={activeSessionId}
-                          onSessionKicked={() => loadOverview(activeSessionId)}
-                          onOpenCookies={() => {
-                            setNetworkTab('cookies');
-                            setActiveTab('network');
-                          }}
-                        />
-                      )}
+                    {activeTab === 'active' && (
+                      <ActiveSessionsView
+                        sessionId={activeSessionId}
+                        onSessionKicked={() => loadOverview(activeSessionId, true)}
+                        onOpenCookies={() => {
+                          setNetworkTab('cookies');
+                          setActiveTab('network');
+                        }}
+                      />
+                    )}
 
-                      {activeTab === 'pppoe' && (
-                        <PppoeManagementView
-                          sessionId={activeSessionId}
-                          interfaces={interfaces}
-                          onDataChanged={() => loadOverview(activeSessionId)}
-                        />
-                      )}
+                    {activeTab === 'pppoe' && (
+                      <PppoeManagementView
+                        sessionId={activeSessionId}
+                        interfaces={interfaces}
+                        onDataChanged={() => loadOverview(activeSessionId, true)}
+                      />
+                    )}
 
-                      {activeTab === 'vouchers' && (
-                        <VoucherStudioView
-                          session={currentSession}
-                          initialSelection={printSelection}
-                          onClearInitialSelection={() => setPrintSelection(null)}
-                          onSessionUpdated={loadSessions}
-                        />
-                      )}
+                    {activeTab === 'ovpn' && (
+                      <OvpnManagementView
+                        session={currentSession}
+                        onDataChanged={() => loadOverview(activeSessionId, true)}
+                      />
+                    )}
 
-                      {activeTab === 'bandwidth' && (
-                        <BandwidthMonitorView
-                          sessionId={activeSessionId}
-                          samples={samples}
-                          interfaces={interfaces}
-                          interfaceHistory={interfaceHistory}
-                          selectedInterface={selectedInterface}
-                          onSelectInterface={handleSelectInterface}
-                          detectedWanInterface={overview?.detectedWanInterface}
-                          savedWanInterface={currentSession.trafficInterface}
-                          wanMethod={overview?.wanMethod}
-                          detectingWan={detectingWan}
-                          savingWan={savingWan}
-                          onAutoDetectWan={handleAutoDetectWan}
-                          onSaveManualWan={handleSaveManualWan}
-                          isPolling={isPolling}
-                          onTogglePolling={() => setIsPolling((p) => !p)}
-                          pollIntervalMs={pollIntervalMs}
-                          onChangeInterval={setPollIntervalMs}
-                          onInterfacesChanged={() => loadOverview(activeSessionId)}
-                        />
-                      )}
+                    {activeTab === 'vouchers' && (
+                      <VoucherStudioView
+                        session={currentSession}
+                        initialSelection={printSelection}
+                        onClearInitialSelection={() => setPrintSelection(null)}
+                        onSessionUpdated={loadSessions}
+                      />
+                    )}
 
-                      {activeTab === 'network' && (
-                        <NetworkClientsView
-                          sessionId={activeSessionId}
-                          interfaces={interfaces}
-                          initialTab={networkTab}
-                          onDnsSynced={async () => {
-                            await Promise.all([loadSessions(), loadOverview(activeSessionId)]);
-                          }}
-                        />
-                      )}
+                    {activeTab === 'bandwidth' && (
+                      <BandwidthMonitorView
+                        sessionId={activeSessionId}
+                        samples={samples}
+                        interfaces={interfaces}
+                        interfaceHistory={interfaceHistory}
+                        selectedInterface={selectedInterface}
+                        onSelectInterface={handleSelectInterface}
+                        detectedWanInterface={overview?.detectedWanInterface}
+                        savedWanInterface={currentSession.trafficInterface}
+                        wanMethod={overview?.wanMethod}
+                        detectingWan={detectingWan}
+                        savingWan={savingWan}
+                        onAutoDetectWan={handleAutoDetectWan}
+                        onSaveManualWan={handleSaveManualWan}
+                        isPolling={isPolling}
+                        onTogglePolling={() => setIsPolling((p) => !p)}
+                        pollIntervalMs={pollIntervalMs}
+                        onChangeInterval={setPollIntervalMs}
+                        onInterfacesChanged={() => loadOverview(activeSessionId, true)}
+                        onOpenQueueManager={() => setActiveTab('queues')}
+                      />
+                    )}
 
-                      {activeTab === 'reports' && <SalesReportView session={currentSession} />}
+                    {activeTab === 'queues' && (
+                      <QueueManagerView sessionId={activeSessionId} interfaces={interfaces} />
+                    )}
 
-                      {activeTab === 'sessions' && (
-                        <RouterSessionsView
-                          sessions={sessions}
-                          activeSessionId={activeSessionId}
-                          interfaces={interfaces}
-                          onSelectSession={(id) => selectRouterSession(id || null)}
-                          onSessionsChanged={async () => {
-                            await loadSessions();
-                          }}
-                        />
-                      )}
-                    </PageTransition>
-                  </AnimatePresence>
+                    {activeTab === 'network' && (
+                      <NetworkClientsView
+                        sessionId={activeSessionId}
+                        interfaces={interfaces}
+                        initialTab={networkTab}
+                        onDnsSynced={async () => {
+                          await Promise.all([loadSessions(), loadOverview(activeSessionId, true)]);
+                        }}
+                      />
+                    )}
+
+                    {activeTab === 'pools' && (
+                      <IpPoolMonitorView
+                        sessionId={activeSessionId}
+                        onDataChanged={() => loadOverview(activeSessionId, true)}
+                      />
+                    )}
+
+                    {activeTab === 'reports' && <SalesReportView session={currentSession} />}
+
+                    {activeTab === 'sessions' && (
+                      <RouterSessionsView
+                        sessions={sessions}
+                        activeSessionId={activeSessionId}
+                        interfaces={interfaces}
+                        onSelectSession={(id) => selectRouterSession(id || null)}
+                        onSessionsChanged={async () => {
+                          await loadSessions();
+                        }}
+                      />
+                    )}
+                  </PageTransition>
                 </main>
               </div>
 
@@ -964,7 +993,7 @@ export default function App() {
               </nav>
             </PageTransition>
           )}
-        </AnimatePresence>
+        </div>
 
         {/* Global Create Hotspot Profile Modal */}
         {currentSession && activeSessionId && (
@@ -975,7 +1004,7 @@ export default function App() {
             onClose={() => setCreateProfileOpen(false)}
             onSaved={() => {
               setProfileRefreshKey((k) => k + 1);
-              loadOverview(activeSessionId);
+              loadOverview(activeSessionId, true);
             }}
           />
         )}

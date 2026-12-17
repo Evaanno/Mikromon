@@ -3,7 +3,9 @@ import type {
   ArpEntry,
   AuthStatus,
   AuthUser,
+  CableTestResult,
   DhcpLease,
+  FullQueuesPayload,
   GenerateUsersPayload,
   GeneratedVoucherEntry,
   HotspotCookie,
@@ -12,11 +14,20 @@ import type {
   HotspotUser,
   IpBinding,
   IpPool,
+  IpPoolTrackerData,
+  OvpnActiveSession,
+  OvpnClientInterface,
+  OvpnOverviewData,
+  OvpnServerBinding,
+  OvpnServerConfig,
   PingDiagnosticResult,
   PppoeActiveSession,
   PppoeProfile,
   PppoeSecret,
   PppoeServer,
+  QueueTreeEntry,
+  QueueTypeEntry,
+  RouterCertificate,
   RouterInterface,
   RouterLogEntry,
   RouterOverview,
@@ -45,7 +56,11 @@ export function onUnauthorized(handler: (() => void) | null): void {
   unauthorizedHandler = handler;
 }
 
-async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
+async function requestJson<T>(
+  url: string,
+  options?: RequestInit,
+  timeoutMs = 15000
+): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options?.headers as Record<string, string>) || {}),
@@ -54,10 +69,34 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
     headers.Authorization = `Bearer ${memoryAuthToken}`;
   }
 
-  const res = await fetch(url, {
-    ...options,
-    headers,
-  });
+  const controller = new AbortController();
+  const externalSignal = options?.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...options,
+      headers,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError' && !externalSignal?.aborted) {
+      throw new Error('Router request timed out. Check router connectivity and try again.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
   const text = await res.text();
   let data: Record<string, unknown> = {};
   if (text) {
@@ -241,6 +280,18 @@ export const mikrotikApi = {
       `/api/router/${encodeURIComponent(sessionId)}/interfaces`
     ),
 
+  getInterfacesLinkStatus: (sessionId: string) =>
+    requestJson<{ interfaces: RouterInterface[]; checkedAt: string }>(
+      `/api/router/${encodeURIComponent(sessionId)}/interfaces/link-status`
+    ),
+
+  runCableTest: (sessionId: string, interfaceName: string) =>
+    requestJson<CableTestResult>(
+      `/api/router/${encodeURIComponent(sessionId)}/interfaces/cable-test`,
+      { method: 'POST', body: JSON.stringify({ interfaceName }) },
+      25000
+    ),
+
   updateInterface: (
     sessionId: string,
     id: string,
@@ -254,6 +305,11 @@ export const mikrotikApi = {
   getQueues: (sessionId: string) =>
     requestJson<{ queues: SimpleQueue[] }>(
       `/api/router/${encodeURIComponent(sessionId)}/queues`
+    ),
+
+  getFullQueues: (sessionId: string) =>
+    requestJson<FullQueuesPayload>(
+      `/api/router/${encodeURIComponent(sessionId)}/queues/full`
     ),
 
   createQueue: (sessionId: string, payload: Partial<SimpleQueue>) =>
@@ -271,6 +327,64 @@ export const mikrotikApi = {
   deleteQueue: (sessionId: string, id: string) =>
     requestJson<{ ok: boolean }>(
       `/api/router/${encodeURIComponent(sessionId)}/queues/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+
+  moveSimpleQueue: (sessionId: string, id: string, destination: string) =>
+    requestJson<{ ok: boolean }>(
+      `/api/router/${encodeURIComponent(sessionId)}/queues/${encodeURIComponent(id)}/move`,
+      { method: 'POST', body: JSON.stringify({ destination }) }
+    ),
+
+  resetSimpleQueueCounters: (sessionId: string, id?: string) =>
+    requestJson<{ ok: boolean }>(
+      id
+        ? `/api/router/${encodeURIComponent(sessionId)}/queues/${encodeURIComponent(id)}/reset-counters`
+        : `/api/router/${encodeURIComponent(sessionId)}/queues/reset-all-counters`,
+      { method: 'POST' }
+    ),
+
+  createQueueTree: (sessionId: string, payload: Partial<QueueTreeEntry>) =>
+    requestJson<{ ok: boolean }>(
+      `/api/router/${encodeURIComponent(sessionId)}/queue-trees`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  updateQueueTree: (sessionId: string, id: string, payload: Partial<QueueTreeEntry>) =>
+    requestJson<{ ok: boolean }>(
+      `/api/router/${encodeURIComponent(sessionId)}/queue-trees/${encodeURIComponent(id)}`,
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
+
+  deleteQueueTree: (sessionId: string, id: string) =>
+    requestJson<{ ok: boolean }>(
+      `/api/router/${encodeURIComponent(sessionId)}/queue-trees/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+
+  resetQueueTreeCounters: (sessionId: string, id?: string) =>
+    requestJson<{ ok: boolean }>(
+      id
+        ? `/api/router/${encodeURIComponent(sessionId)}/queue-trees/${encodeURIComponent(id)}/reset-counters`
+        : `/api/router/${encodeURIComponent(sessionId)}/queue-trees/reset-all-counters`,
+      { method: 'POST' }
+    ),
+
+  createQueueType: (sessionId: string, payload: Partial<QueueTypeEntry>) =>
+    requestJson<{ ok: boolean }>(
+      `/api/router/${encodeURIComponent(sessionId)}/queue-types`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  updateQueueType: (sessionId: string, id: string, payload: Partial<QueueTypeEntry>) =>
+    requestJson<{ ok: boolean }>(
+      `/api/router/${encodeURIComponent(sessionId)}/queue-types/${encodeURIComponent(id)}`,
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
+
+  deleteQueueType: (sessionId: string, id: string) =>
+    requestJson<{ ok: boolean }>(
+      `/api/router/${encodeURIComponent(sessionId)}/queue-types/${encodeURIComponent(id)}`,
       { method: 'DELETE' }
     ),
 
@@ -311,7 +425,8 @@ export const mikrotikApi = {
   generateUsers: (sessionId: string, payload: GenerateUsersPayload) =>
     requestJson<{ users: HotspotUser[]; count: number }>(
       `/api/router/${encodeURIComponent(sessionId)}/users/generate`,
-      { method: 'POST', body: JSON.stringify(payload) }
+      { method: 'POST', body: JSON.stringify(payload) },
+      45000
     ),
 
   updateUser: (
@@ -333,7 +448,8 @@ export const mikrotikApi = {
   bulkDeleteUsers: (sessionId: string, ids: string[]) =>
     requestJson<{ deleted: number }>(
       `/api/router/${encodeURIComponent(sessionId)}/users/bulk-delete`,
-      { method: 'POST', body: JSON.stringify({ ids }) }
+      { method: 'POST', body: JSON.stringify({ ids }) },
+      45000
     ),
 
   getActiveSessions: (sessionId: string) =>
@@ -478,6 +594,45 @@ export const mikrotikApi = {
       `/api/router/${encodeURIComponent(sessionId)}/ip-pools`
     ),
 
+  getIpPoolTracker: (sessionId: string) =>
+    requestJson<IpPoolTrackerData>(
+      `/api/router/${encodeURIComponent(sessionId)}/ip-pools/tracker`
+    ),
+
+  createIpPool: (
+    sessionId: string,
+    payload: { name: string; ranges: string; nextPool?: string }
+  ) =>
+    requestJson<{ ok: boolean }>(
+      `/api/router/${encodeURIComponent(sessionId)}/ip-pools`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  updateIpPool: (
+    sessionId: string,
+    id: string,
+    payload: { name?: string; ranges?: string; nextPool?: string }
+  ) =>
+    requestJson<{ ok: boolean }>(
+      `/api/router/${encodeURIComponent(sessionId)}/ip-pools/${encodeURIComponent(id)}`,
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
+
+  deleteIpPool: (sessionId: string, id: string) =>
+    requestJson<{ ok: boolean }>(
+      `/api/router/${encodeURIComponent(sessionId)}/ip-pools/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+
+  releaseIpAllocation: (
+    sessionId: string,
+    payload: { leaseId?: string; hotspotActiveId?: string; hotspotHostId?: string }
+  ) =>
+    requestJson<{ ok: boolean }>(
+      `/api/router/${encodeURIComponent(sessionId)}/ip-pools/release-allocation`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
   getPppoeSecrets: (sessionId: string) =>
     requestJson<{ secrets: PppoeSecret[] }>(
       `/api/router/${encodeURIComponent(sessionId)}/pppoe/secrets`
@@ -576,7 +731,8 @@ export const mikrotikApi = {
   ) =>
     requestJson<PingDiagnosticResult>(
       `/api/router/${encodeURIComponent(sessionId)}/diagnostics/ping`,
-      { method: 'POST', body: JSON.stringify(payload) }
+      { method: 'POST', body: JSON.stringify(payload) },
+      45000
     ),
 
   runTraceroute: (
@@ -585,6 +741,123 @@ export const mikrotikApi = {
   ) =>
     requestJson<TracerouteDiagnosticResult>(
       `/api/router/${encodeURIComponent(sessionId)}/diagnostics/traceroute`,
+      { method: 'POST', body: JSON.stringify(payload) },
+      45000
+    ),
+
+  getOvpnOverview: (sessionId: string) =>
+    requestJson<OvpnOverviewData>(
+      `/api/router/${encodeURIComponent(sessionId)}/ovpn/overview`
+    ),
+
+  getOvpnLive: (sessionId: string) =>
+    requestJson<{
+      active: OvpnActiveSession[];
+      bindings: OvpnServerBinding[];
+      clients: OvpnClientInterface[];
+    }>(`/api/router/${encodeURIComponent(sessionId)}/ovpn/live`),
+
+  updateOvpnServer: (sessionId: string, payload: Partial<OvpnServerConfig>) =>
+    requestJson<{ ok: boolean; server?: OvpnServerConfig }>(
+      `/api/router/${encodeURIComponent(sessionId)}/ovpn/server`,
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
+
+  disconnectOvpnActive: (sessionId: string, id: string) =>
+    requestJson<{ ok: boolean }>(
+      `/api/router/${encodeURIComponent(sessionId)}/ovpn/active/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+
+  createOvpnSecret: (sessionId: string, payload: Partial<PppoeSecret>) =>
+    requestJson<{ ok: boolean }>(
+      `/api/router/${encodeURIComponent(sessionId)}/ovpn/secrets`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  updateOvpnSecret: (sessionId: string, id: string, payload: Partial<PppoeSecret>) =>
+    requestJson<{ ok: boolean }>(
+      `/api/router/${encodeURIComponent(sessionId)}/ovpn/secrets/${encodeURIComponent(id)}`,
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
+
+  deleteOvpnSecret: (sessionId: string, id: string) =>
+    requestJson<{ ok: boolean }>(
+      `/api/router/${encodeURIComponent(sessionId)}/ovpn/secrets/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+
+  createOvpnBinding: (sessionId: string, payload: Partial<OvpnServerBinding>) =>
+    requestJson<{ ok: boolean }>(
+      `/api/router/${encodeURIComponent(sessionId)}/ovpn/bindings`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  updateOvpnBinding: (sessionId: string, id: string, payload: Partial<OvpnServerBinding>) =>
+    requestJson<{ ok: boolean }>(
+      `/api/router/${encodeURIComponent(sessionId)}/ovpn/bindings/${encodeURIComponent(id)}`,
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
+
+  deleteOvpnBinding: (sessionId: string, id: string) =>
+    requestJson<{ ok: boolean }>(
+      `/api/router/${encodeURIComponent(sessionId)}/ovpn/bindings/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+
+  createOvpnClient: (sessionId: string, payload: Partial<OvpnClientInterface>) =>
+    requestJson<{ ok: boolean }>(
+      `/api/router/${encodeURIComponent(sessionId)}/ovpn/clients`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  updateOvpnClient: (sessionId: string, id: string, payload: Partial<OvpnClientInterface>) =>
+    requestJson<{ ok: boolean }>(
+      `/api/router/${encodeURIComponent(sessionId)}/ovpn/clients/${encodeURIComponent(id)}`,
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
+
+  deleteOvpnClient: (sessionId: string, id: string) =>
+    requestJson<{ ok: boolean }>(
+      `/api/router/${encodeURIComponent(sessionId)}/ovpn/clients/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+
+  generateOvpnCertificate: (
+    sessionId: string,
+    payload: {
+      name: string;
+      commonName: string;
+      role: 'ca' | 'server' | 'client';
+      caName?: string;
+      keySize?: string;
+      daysValid?: number;
+    }
+  ) =>
+    requestJson<{ ok: boolean; certificate?: RouterCertificate }>(
+      `/api/router/${encodeURIComponent(sessionId)}/ovpn/certificates/generate`,
+      { method: 'POST', body: JSON.stringify(payload) },
+      45000
+    ),
+
+  exportOvpnConfig: (
+    sessionId: string,
+    payload: {
+      remoteHost?: string;
+      port?: number;
+      protocol?: 'tcp' | 'udp';
+      mode?: 'ip' | 'ethernet';
+      username?: string;
+      password?: string;
+      redirectGateway?: boolean;
+      customRoutes?: string;
+      caCertPem?: string;
+      clientCertPem?: string;
+      clientKeyPem?: string;
+    }
+  ) =>
+    requestJson<{ filename: string; content: string }>(
+      `/api/router/${encodeURIComponent(sessionId)}/ovpn/export-config`,
       { method: 'POST', body: JSON.stringify(payload) }
     ),
 };

@@ -44,8 +44,22 @@ export function ActiveSessionsView({
 
   useEffect(() => {
     if (!autoRefresh) return;
-    const id = setInterval(() => loadActive(true), 2000);
-    return () => clearInterval(id);
+    let inFlight = false;
+    let cancelled = false;
+    const poll = async () => {
+      if (inFlight || cancelled || document.visibilityState === 'hidden') return;
+      inFlight = true;
+      try {
+        await loadActive(true);
+      } finally {
+        inFlight = false;
+      }
+    };
+    const id = setInterval(poll, 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
   }, [autoRefresh, sessionId]);
 
   const profiles = useMemo(() => {
@@ -110,11 +124,24 @@ export function ActiveSessionsView({
           <h1 className="text-xl font-semibold text-slate-900 dark:text-white tracking-tight">
             Active Hotspot Sessions
           </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-2">
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+            {autoRefresh && (
+              <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 font-medium">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+                Live
+              </span>
+            )}
             <span>{filtered.length} online clients</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">
-              Aggregate Rx {formatBps(totalRx)} / Tx {formatBps(totalTx)}
+              Total Live RX{' '}
+              <span className="text-blue-600 dark:text-blue-400 font-semibold">
+                {formatBps(totalRx)}
+              </span>{' '}
+              · TX{' '}
+              <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                {formatBps(totalTx)}
+              </span>
             </span>
           </p>
         </div>
@@ -193,7 +220,7 @@ export function ActiveSessionsView({
       )}
 
       {/* Sessions List (Mobile Cards + Desktop Table) */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+      <div className="bg-white/92 dark:bg-slate-900/92 backdrop-blur-xs border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
         {/* Mobile Card Stack */}
         <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
           {filtered.map((s) => (
@@ -212,29 +239,39 @@ export function ActiveSessionsView({
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px] pt-1 border-t border-slate-100 dark:border-slate-800/80 font-mono tabular-nums">
+              <div className="grid grid-cols-2 gap-x-3 gap-y-2 text-[11px] pt-1 border-t border-slate-100 dark:border-slate-800/80 font-mono tabular-nums">
                 <div>
-                  <span className="text-slate-400 block">IP / MAC</span>
+                  <span className="text-slate-400 block font-sans">IP / MAC</span>
                   <span className="text-slate-900 dark:text-slate-100 block">{s.address}</span>
                   <span className="text-slate-500 dark:text-slate-400 block">{s.macAddress}</span>
                 </div>
                 <div className="text-right">
-                  <span className="text-slate-400 block">Uptime / Left</span>
+                  <span className="text-slate-400 block font-sans">Uptime / Left</span>
                   <span className="text-slate-900 dark:text-slate-100 block">{s.uptime}</span>
                   <span className="text-slate-500 dark:text-slate-400 block">
                     Left: {s.sessionTimeLeft}
                   </span>
                 </div>
-                <div>
-                  <span className="text-slate-400">Rx: </span>
-                  <span className="text-blue-600 dark:text-blue-400 font-semibold">
+                <div className="rounded-lg bg-blue-50/70 dark:bg-blue-950/30 border border-blue-100 dark:border-blue-900/50 px-2.5 py-1.5">
+                  <span className="text-[10px] font-sans uppercase tracking-wide text-slate-500 dark:text-slate-400 block">
+                    Live RX (Up)
+                  </span>
+                  <span className="text-blue-600 dark:text-blue-400 font-semibold text-xs block">
                     {formatBps(s.rxRate)}
                   </span>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
+                    {formatBytes(s.bytesIn)}
+                  </span>
                 </div>
-                <div className="text-right">
-                  <span className="text-slate-400">Tx: </span>
-                  <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                <div className="rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-100 dark:border-emerald-900/50 px-2.5 py-1.5 text-right">
+                  <span className="text-[10px] font-sans uppercase tracking-wide text-slate-500 dark:text-slate-400 block">
+                    Live TX (Down)
+                  </span>
+                  <span className="text-emerald-700 dark:text-emerald-400 font-semibold text-xs block">
                     {formatBps(s.txRate)}
+                  </span>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
+                    {formatBytes(s.bytesOut)}
                   </span>
                 </div>
                 <div className="col-span-2 text-slate-500 dark:text-slate-400">
@@ -281,8 +318,8 @@ export function ActiveSessionsView({
                 <th className="py-2.5 px-3">Profile</th>
                 <th className="py-2.5 px-3">Uptime / Left</th>
                 <th className="py-2.5 px-3">Active / Expiry Date &amp; Time</th>
-                <th className="py-2.5 px-3 text-right">Upload (Rx)</th>
-                <th className="py-2.5 px-3 text-right">Download (Tx)</th>
+                <th className="py-2.5 px-3 text-right">Live RX (Upload)</th>
+                <th className="py-2.5 px-3 text-right">Live TX (Download)</th>
                 <th className="py-2.5 px-3 text-right">Session Data</th>
                 <th className="py-2.5 px-5 text-right">Action</th>
               </tr>
@@ -319,11 +356,21 @@ export function ActiveSessionsView({
                       Exp: {s.expiresAt || 'Unlimited'}
                     </div>
                   </td>
-                  <td className="py-3 px-3 text-right font-mono tabular-nums text-blue-600 dark:text-blue-400 font-medium">
-                    {formatBps(s.rxRate)}
+                  <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                    <div className="text-blue-600 dark:text-blue-400 font-semibold">
+                      {formatBps(s.rxRate)}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {formatBytes(s.bytesIn)}
+                    </div>
                   </td>
-                  <td className="py-3 px-3 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400 font-medium">
-                    {formatBps(s.txRate)}
+                  <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                    <div className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                      {formatBps(s.txRate)}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {formatBytes(s.bytesOut)}
+                    </div>
                   </td>
                   <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
                     {formatBytes(s.bytesIn + s.bytesOut)}
