@@ -22,12 +22,14 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { ActiveSessionsView } from './components/ActiveSessionsView';
 import { AdminProfileModal } from './components/AdminProfileModal';
 import { BandwidthMonitorView } from './components/BandwidthMonitorView';
 import { CreateProfileModal } from './components/CreateProfileModal';
 import { DashboardView } from './components/DashboardView';
 import { HotspotUsersView } from './components/HotspotUsersView';
+import { MOTION_EASE, PageTransition } from './components/MotionPrimitives';
 import {
   NetworkClientsView,
   type NetworkClientTab,
@@ -39,6 +41,7 @@ import { SalesReportView } from './components/SalesReportView';
 import { SignInView } from './components/SignInView';
 import { UserProfilesView } from './components/UserProfilesView';
 import { VoucherStudioView } from './components/VoucherStudioView';
+import { WaveBackground } from './components/WaveBackground';
 import { authApi, mikrotikApi, onUnauthorized, setAuthToken } from './lib/api';
 import type {
   AuthUser,
@@ -413,46 +416,11 @@ export default function App() {
     }
   };
 
-  if (!authUser) {
-    return (
-      <SignInView
-        dark={dark}
-        onToggleDark={() => setDark((d) => !d)}
-        sessionNotice={authNotice}
-        onAuthenticated={handleAuthenticated}
-      />
-    );
-  }
-
-  if (!activeSessionId || !currentSession) {
-    return (
-      <>
-        <RouterGateView
-          sessions={sessions}
-          dark={dark}
-          username={authUser.displayName || authUser.username}
-          onToggleDark={() => setDark((d) => !d)}
-          onOpenAdminProfile={(tab = 'profile') => {
-            setAdminModalTab(tab);
-            setAdminProfileOpen(true);
-          }}
-          onSignOut={handleSignOut}
-          onOpenRouter={(id) => {
-            selectRouterSession(id);
-            setActiveTab('dashboard');
-          }}
-          onSessionsChanged={loadSessions}
-        />
-        <AdminProfileModal
-          open={adminProfileOpen}
-          initialTab={adminModalTab}
-          user={authUser}
-          onClose={() => setAdminProfileOpen(false)}
-          onUserUpdated={(updatedUser) => setAuthUser(updatedUser)}
-        />
-      </>
-    );
-  }
+  const waveVariant = !authUser
+    ? 'auth'
+    : !activeSessionId || !currentSession
+      ? 'gate'
+      : 'app';
 
   const handleSelectInterface = (iface: string) => {
     setSelectedInterface(iface);
@@ -540,8 +508,8 @@ export default function App() {
   const isSecondaryActive = !MOBILE_PRIMARY_TABS.includes(activeTab);
 
   const SidebarContent = (
-    <div className="flex flex-col h-full bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800">
-      <div className="h-14 px-5 flex items-center justify-between border-b border-slate-200 dark:border-slate-800 shrink-0">
+    <div className="flex flex-col h-full bg-white/92 dark:bg-slate-900/92 backdrop-blur-md border-r border-slate-200/90 dark:border-slate-800/90">
+      <div className="h-14 px-5 flex items-center justify-between border-b border-slate-200/80 dark:border-slate-800/80 shrink-0">
         <span className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
           MikroMon
         </span>
@@ -555,17 +523,17 @@ export default function App() {
         </button>
       </div>
 
-      <div className="p-4 border-b border-slate-100 dark:border-slate-800 space-y-2.5">
+      <div className="p-4 border-b border-slate-100/90 dark:border-slate-800/90 space-y-2.5">
         <div className="flex items-center gap-2.5">
           <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-300 shrink-0">
             <Router className="w-4 h-4" />
           </div>
           <div className="min-w-0 flex-1">
             <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-              {currentSession.sessionName}
+              {currentSession?.sessionName}
             </div>
             <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
-              {currentSession.host}:{currentSession.port}
+              {currentSession?.host}:{currentSession?.port}
             </div>
           </div>
         </div>
@@ -576,7 +544,7 @@ export default function App() {
             selectRouterSession(null);
             setMobileMenuOpen(false);
           }}
-          className="w-full inline-flex items-center justify-center gap-1.5 min-h-[44px] lg:min-h-[34px] px-3 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-slate-300 dark:hover:border-slate-600 transition-all duration-150"
+          className="w-full inline-flex items-center justify-center gap-1.5 min-h-[44px] lg:min-h-[34px] px-3 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-slate-300 dark:hover:border-slate-600 transition-all duration-150 active:scale-[0.98]"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
           Change / Add Router
@@ -595,334 +563,433 @@ export default function App() {
                 setActiveTab(item.id);
                 setMobileMenuOpen(false);
               }}
-              className={`w-full flex items-center gap-3 px-3 min-h-[44px] lg:min-h-[36px] text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap ${
+              className={`relative w-full flex items-center gap-3 px-3 min-h-[44px] lg:min-h-[36px] text-xs font-medium rounded-lg transition-colors duration-150 whitespace-nowrap ${
                 active
-                  ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400 shadow-2xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-slate-100 hover:translate-x-0.5'
+                  ? 'text-blue-700 dark:text-blue-400'
+                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/80 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
               }`}
             >
-              <Icon className="w-4 h-4 shrink-0" />
-              <span>{item.label}</span>
+              {active && (
+                <motion.span
+                  layoutId="sidebar-active-nav"
+                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                  className="absolute inset-0 rounded-lg bg-blue-50 dark:bg-blue-950/60 shadow-2xs border border-blue-200/70 dark:border-blue-800/50"
+                  aria-hidden="true"
+                />
+              )}
+              <Icon className="relative z-10 w-4 h-4 shrink-0" />
+              <span className="relative z-10">{item.label}</span>
             </button>
           );
         })}
       </nav>
 
-      <div className="p-3 border-t border-slate-100 dark:border-slate-800 space-y-1 pb-safe">
-        <button
-          type="button"
-          onClick={() => {
-            setAdminModalTab('profile');
-            setAdminProfileOpen(true);
-            setMobileMenuOpen(false);
-          }}
-          className="w-full flex items-center justify-between px-3 min-h-[44px] lg:min-h-[36px] text-xs font-medium rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-all duration-150"
-        >
-          <span className="truncate">
-            Admin Profile ({authUser.displayName || authUser.username})
-          </span>
-          <UserCog className="w-4 h-4 shrink-0" />
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setAdminModalTab('password');
-            setAdminProfileOpen(true);
-            setMobileMenuOpen(false);
-          }}
-          className="w-full flex items-center justify-between px-3 min-h-[44px] lg:min-h-[36px] text-xs font-medium rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-all duration-150"
-        >
-          <span>Password Setting</span>
-          <KeyRound className="w-4 h-4 shrink-0" />
-        </button>
-        <button
-          type="button"
-          onClick={() => setDark((d) => !d)}
-          className="w-full flex items-center justify-between px-3 min-h-[44px] lg:min-h-[36px] text-xs font-medium rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-all duration-150"
-        >
-          <span>{dark ? 'Dark Theme' : 'Light Theme'}</span>
-          {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-        </button>
-        <button
-          type="button"
-          onClick={handleSignOut}
-          className="w-full flex items-center justify-between px-3 min-h-[44px] lg:min-h-[36px] text-xs font-medium rounded-lg text-slate-600 dark:text-slate-300 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 transition-all duration-150"
-        >
-          <span className="truncate">Sign Out ({authUser.username})</span>
-          <LogOut className="w-4 h-4 shrink-0" />
-        </button>
-      </div>
+      {authUser && (
+        <div className="p-3 border-t border-slate-100/90 dark:border-slate-800/90 space-y-1 pb-safe">
+          <button
+            type="button"
+            onClick={() => {
+              setAdminModalTab('profile');
+              setAdminProfileOpen(true);
+              setMobileMenuOpen(false);
+            }}
+            className="w-full flex items-center justify-between px-3 min-h-[44px] lg:min-h-[36px] text-xs font-medium rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-all duration-150"
+          >
+            <span className="truncate">
+              Admin Profile ({authUser.displayName || authUser.username})
+            </span>
+            <UserCog className="w-4 h-4 shrink-0" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAdminModalTab('password');
+              setAdminProfileOpen(true);
+              setMobileMenuOpen(false);
+            }}
+            className="w-full flex items-center justify-between px-3 min-h-[44px] lg:min-h-[36px] text-xs font-medium rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-all duration-150"
+          >
+            <span>Password Setting</span>
+            <KeyRound className="w-4 h-4 shrink-0" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setDark((d) => !d)}
+            className="w-full flex items-center justify-between px-3 min-h-[44px] lg:min-h-[36px] text-xs font-medium rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-all duration-150"
+          >
+            <span>{dark ? 'Dark Theme' : 'Light Theme'}</span>
+            {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="w-full flex items-center justify-between px-3 min-h-[44px] lg:min-h-[36px] text-xs font-medium rounded-lg text-slate-600 dark:text-slate-300 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 transition-all duration-150"
+          >
+            <span className="truncate">Sign Out ({authUser.username})</span>
+            <LogOut className="w-4 h-4 shrink-0" />
+          </button>
+        </div>
+      )}
     </div>
   );
 
   return (
-    <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-      {/* Desktop Sidebar */}
-      <aside className="no-print hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
-        {SidebarContent}
-      </aside>
+    <MotionConfig reducedMotion="user">
+      <div className="relative min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+        <WaveBackground variant={waveVariant} />
 
-      {/* Mobile Navigation Drawer */}
-      {mobileMenuOpen && (
-        <div className="no-print fixed inset-0 z-50 lg:hidden flex">
-          <div
-            className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs"
-            onClick={() => setMobileMenuOpen(false)}
+        <AnimatePresence mode="wait">
+          {!authUser ? (
+            <PageTransition transitionKey="stage-auth" className="relative z-10 min-h-screen">
+              <SignInView
+                dark={dark}
+                onToggleDark={() => setDark((d) => !d)}
+                sessionNotice={authNotice}
+                onAuthenticated={handleAuthenticated}
+              />
+            </PageTransition>
+          ) : !activeSessionId || !currentSession ? (
+            <PageTransition transitionKey="stage-gate" className="relative z-10 min-h-screen">
+              <RouterGateView
+                sessions={sessions}
+                dark={dark}
+                username={authUser.displayName || authUser.username}
+                onToggleDark={() => setDark((d) => !d)}
+                onOpenAdminProfile={(tab = 'profile') => {
+                  setAdminModalTab(tab);
+                  setAdminProfileOpen(true);
+                }}
+                onSignOut={handleSignOut}
+                onOpenRouter={(id) => {
+                  selectRouterSession(id);
+                  setActiveTab('dashboard');
+                }}
+                onSessionsChanged={loadSessions}
+              />
+            </PageTransition>
+          ) : (
+            <PageTransition transitionKey="stage-workspace" className="relative z-10 min-h-screen flex">
+              {/* Desktop Sidebar */}
+              <aside className="no-print hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
+                {SidebarContent}
+              </aside>
+
+              {/* Mobile Navigation Drawer */}
+              <AnimatePresence>
+                {mobileMenuOpen && (
+                  <motion.div
+                    data-motion-managed="true"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.18 }}
+                    className="no-print fixed inset-0 z-50 lg:hidden flex"
+                  >
+                    <div
+                      className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs"
+                      onClick={() => setMobileMenuOpen(false)}
+                    />
+                    <motion.div
+                      initial={{ x: '-100%' }}
+                      animate={{ x: 0 }}
+                      exit={{ x: '-100%' }}
+                      transition={{ duration: 0.24, ease: MOTION_EASE }}
+                      className="relative w-72 max-w-[85vw] h-full z-10 shadow-2xl"
+                    >
+                      {SidebarContent}
+                    </motion.div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              {/* Main Content Shell */}
+              <div className="flex-1 min-w-0 flex flex-col">
+                {/* Compact Sticky Top Bar */}
+                <header className="no-print h-14 px-3 sm:px-6 bg-white/85 dark:bg-slate-900/85 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-2 sm:gap-4 sticky top-0 z-30">
+                  <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setMobileMenuOpen(true)}
+                      className="lg:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      aria-label="Open navigation"
+                    >
+                      <Menu className="w-5 h-5" />
+                    </button>
+
+                    <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 truncate">
+                      <span className="hidden sm:inline font-medium text-slate-700 dark:text-slate-300">
+                        {currentSession.sessionName}
+                      </span>
+                      <span className="hidden sm:inline" aria-hidden="true">
+                        /
+                      </span>
+                      <span className="font-semibold text-sm sm:text-xs text-slate-900 dark:text-white truncate">
+                        {activeNavItem.label}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <motion.button
+                      whileTap={{ scale: 0.97 }}
+                      type="button"
+                      onClick={() => setCreateProfileOpen(true)}
+                      className="inline-flex items-center justify-center gap-1 min-h-[40px] sm:min-h-[34px] px-2.5 sm:px-3 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-900/80 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-slate-300 dark:hover:border-slate-600 transition-all duration-150 whitespace-nowrap shrink-0"
+                      aria-label="Create Hotspot Profile"
+                    >
+                      <Plus className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                      <span className="hidden sm:inline">Hotspot Profile</span>
+                      <span className="sm:hidden">Profile</span>
+                    </motion.button>
+                    <motion.button
+                      whileTap={{ scale: 0.97 }}
+                      type="button"
+                      onClick={() => setActiveTab('users')}
+                      className="inline-flex items-center justify-center min-h-[40px] sm:min-h-[34px] px-3 sm:px-3.5 text-xs font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-700 hover:shadow-md hover:shadow-blue-600/20 transition-all duration-150 whitespace-nowrap shrink-0"
+                    >
+                      <span className="hidden sm:inline">Generate Vouchers</span>
+                      <span className="sm:hidden">Vouchers</span>
+                    </motion.button>
+                  </div>
+                </header>
+
+                {/* Viewport Body (with bottom padding on mobile for fixed thumb tab bar) */}
+                <main className="flex-1 p-3.5 sm:p-6 pb-24 lg:pb-6 max-w-[1380px] w-full mx-auto">
+                  <AnimatePresence>
+                    {overviewError && (
+                      <motion.div
+                        initial={{ opacity: 0, y: -6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -6 }}
+                        transition={{ duration: 0.18, ease: MOTION_EASE }}
+                        className="no-print mb-5 p-3.5 text-xs rounded-xl border border-red-200 dark:border-red-900 bg-red-50/95 dark:bg-red-950/60 backdrop-blur-xs text-red-700 dark:text-red-300 flex flex-wrap items-center justify-between gap-3"
+                      >
+                        <span>{overviewError}</span>
+                        <button
+                          type="button"
+                          onClick={() => selectRouterSession(null)}
+                          className="font-medium underline min-h-[36px] px-2"
+                        >
+                          Switch Router
+                        </button>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+
+                  <AnimatePresence mode="wait">
+                    <PageTransition transitionKey={`tab-${activeTab}-${activeSessionId}`}>
+                      {activeTab === 'dashboard' && (
+                        <DashboardView
+                          session={currentSession}
+                          overview={overview}
+                          loading={overviewLoading}
+                          samples={samples}
+                          interfaces={interfaces}
+                          selectedInterface={selectedInterface}
+                          onSelectInterface={handleSelectInterface}
+                          isPolling={isPolling}
+                          onTogglePolling={() => setIsPolling((p) => !p)}
+                          pollIntervalMs={pollIntervalMs}
+                          onChangeInterval={setPollIntervalMs}
+                          resourcesAutoRefresh={resourcesAutoRefresh}
+                          onToggleResourcesAutoRefresh={() => setResourcesAutoRefresh((v) => !v)}
+                          resourceLastUpdated={resourceLastUpdated}
+                          onNavigate={(tab) => setActiveTab(tab)}
+                          onOpenCookies={() => {
+                            setNetworkTab('cookies');
+                            setActiveTab('network');
+                          }}
+                          detectingWan={detectingWan}
+                          savingWan={savingWan}
+                          onAutoDetectWan={handleAutoDetectWan}
+                          onSaveManualWan={handleSaveManualWan}
+                          onCreateProfile={() => setCreateProfileOpen(true)}
+                          onRefresh={() => loadOverview(activeSessionId)}
+                        />
+                      )}
+
+                      {activeTab === 'profiles' && (
+                        <UserProfilesView
+                          session={currentSession}
+                          refreshKey={profileRefreshKey}
+                          onProfilesChanged={() => loadOverview(activeSessionId)}
+                        />
+                      )}
+
+                      {activeTab === 'users' && (
+                        <HotspotUsersView
+                          session={currentSession}
+                          refreshKey={profileRefreshKey}
+                          onCreateProfile={() => setCreateProfileOpen(true)}
+                          onSendToPrint={handleSendToPrint}
+                          onUsersChanged={() => loadOverview(activeSessionId)}
+                        />
+                      )}
+
+                      {activeTab === 'active' && (
+                        <ActiveSessionsView
+                          sessionId={activeSessionId}
+                          onSessionKicked={() => loadOverview(activeSessionId)}
+                          onOpenCookies={() => {
+                            setNetworkTab('cookies');
+                            setActiveTab('network');
+                          }}
+                        />
+                      )}
+
+                      {activeTab === 'pppoe' && (
+                        <PppoeManagementView
+                          sessionId={activeSessionId}
+                          interfaces={interfaces}
+                          onDataChanged={() => loadOverview(activeSessionId)}
+                        />
+                      )}
+
+                      {activeTab === 'vouchers' && (
+                        <VoucherStudioView
+                          session={currentSession}
+                          initialSelection={printSelection}
+                          onClearInitialSelection={() => setPrintSelection(null)}
+                          onSessionUpdated={loadSessions}
+                        />
+                      )}
+
+                      {activeTab === 'bandwidth' && (
+                        <BandwidthMonitorView
+                          sessionId={activeSessionId}
+                          samples={samples}
+                          interfaces={interfaces}
+                          interfaceHistory={interfaceHistory}
+                          selectedInterface={selectedInterface}
+                          onSelectInterface={handleSelectInterface}
+                          detectedWanInterface={overview?.detectedWanInterface}
+                          savedWanInterface={currentSession.trafficInterface}
+                          wanMethod={overview?.wanMethod}
+                          detectingWan={detectingWan}
+                          savingWan={savingWan}
+                          onAutoDetectWan={handleAutoDetectWan}
+                          onSaveManualWan={handleSaveManualWan}
+                          isPolling={isPolling}
+                          onTogglePolling={() => setIsPolling((p) => !p)}
+                          pollIntervalMs={pollIntervalMs}
+                          onChangeInterval={setPollIntervalMs}
+                          onInterfacesChanged={() => loadOverview(activeSessionId)}
+                        />
+                      )}
+
+                      {activeTab === 'network' && (
+                        <NetworkClientsView
+                          sessionId={activeSessionId}
+                          interfaces={interfaces}
+                          initialTab={networkTab}
+                          onDnsSynced={async () => {
+                            await Promise.all([loadSessions(), loadOverview(activeSessionId)]);
+                          }}
+                        />
+                      )}
+
+                      {activeTab === 'reports' && <SalesReportView session={currentSession} />}
+
+                      {activeTab === 'sessions' && (
+                        <RouterSessionsView
+                          sessions={sessions}
+                          activeSessionId={activeSessionId}
+                          interfaces={interfaces}
+                          onSelectSession={(id) => selectRouterSession(id || null)}
+                          onSessionsChanged={async () => {
+                            await loadSessions();
+                          }}
+                        />
+                      )}
+                    </PageTransition>
+                  </AnimatePresence>
+                </main>
+              </div>
+
+              {/* Mobile Fixed Thumb-Zone Bottom Navigation Bar */}
+              <nav
+                aria-label="Mobile quick navigation"
+                className="no-print lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/92 dark:bg-slate-900/92 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 pb-safe"
+              >
+                <div className="grid grid-cols-5 items-center h-16">
+                  {MOBILE_PRIMARY_TABS.map((tabId) => {
+                    const item = NAV_ITEMS.find((n) => n.id === tabId)!;
+                    const Icon = item.icon;
+                    const active = activeTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setActiveTab(item.id)}
+                        className={`relative h-full min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                          active
+                            ? 'text-blue-600 dark:text-blue-400'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="mobile-active-indicator"
+                            transition={{ type: 'spring', stiffness: 450, damping: 32 }}
+                            className="absolute top-0 inset-x-3 h-0.5 rounded-full bg-blue-600 dark:bg-blue-400"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <Icon className="w-5 h-5" />
+                        <span className="text-[10px] font-medium tracking-tight">{item.shortLabel}</span>
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => setMobileMenuOpen(true)}
+                    className={`relative h-full min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                      isSecondaryActive
+                        ? 'text-blue-600 dark:text-blue-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {isSecondaryActive && (
+                      <motion.span
+                        layoutId="mobile-active-indicator"
+                        transition={{ type: 'spring', stiffness: 450, damping: 32 }}
+                        className="absolute top-0 inset-x-3 h-0.5 rounded-full bg-blue-600 dark:bg-blue-400"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <MoreHorizontal className="w-5 h-5" />
+                    <span className="text-[10px] font-medium tracking-tight">More</span>
+                  </button>
+                </div>
+              </nav>
+            </PageTransition>
+          )}
+        </AnimatePresence>
+
+        {/* Global Create Hotspot Profile Modal */}
+        {currentSession && activeSessionId && (
+          <CreateProfileModal
+            open={createProfileOpen}
+            session={currentSession}
+            editingProfile={null}
+            onClose={() => setCreateProfileOpen(false)}
+            onSaved={() => {
+              setProfileRefreshKey((k) => k + 1);
+              loadOverview(activeSessionId);
+            }}
           />
-          <div className="relative w-72 max-w-[85vw] h-full z-10 shadow-2xl">{SidebarContent}</div>
-        </div>
-      )}
+        )}
 
-      {/* Main Content Shell */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        {/* Compact Sticky Top Bar */}
-        <header className="no-print h-14 px-3 sm:px-6 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 sm:gap-4 sticky top-0 z-30">
-          <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-              aria-label="Open navigation"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-
-            <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 truncate">
-              <span className="hidden sm:inline font-medium text-slate-700 dark:text-slate-300">
-                {currentSession.sessionName}
-              </span>
-              <span className="hidden sm:inline" aria-hidden="true">
-                /
-              </span>
-              <span className="font-semibold text-sm sm:text-xs text-slate-900 dark:text-white truncate">
-                {activeNavItem.label}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setCreateProfileOpen(true)}
-              className="inline-flex items-center justify-center gap-1 min-h-[40px] sm:min-h-[34px] px-2.5 sm:px-3 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-slate-300 dark:hover:border-slate-600 transition-all duration-150 whitespace-nowrap shrink-0"
-              aria-label="Create Hotspot Profile"
-            >
-              <Plus className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-              <span className="hidden sm:inline">Hotspot Profile</span>
-              <span className="sm:hidden">Profile</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('users')}
-              className="inline-flex items-center justify-center min-h-[40px] sm:min-h-[34px] px-3 sm:px-3.5 text-xs font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-700 hover:shadow-md hover:shadow-blue-600/20 transition-all duration-150 whitespace-nowrap shrink-0"
-            >
-              <span className="hidden sm:inline">Generate Vouchers</span>
-              <span className="sm:hidden">Vouchers</span>
-            </button>
-          </div>
-        </header>
-
-        {/* Viewport Body (with bottom padding on mobile for fixed thumb tab bar) */}
-        <main className="flex-1 p-3.5 sm:p-6 pb-24 lg:pb-6 max-w-[1380px] w-full mx-auto">
-          {overviewError && (
-            <div className="no-print mb-5 p-3.5 text-xs rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 flex flex-wrap items-center justify-between gap-3">
-              <span>{overviewError}</span>
-              <button
-                type="button"
-                onClick={() => selectRouterSession(null)}
-                className="font-medium underline min-h-[36px] px-2"
-              >
-                Switch Router
-              </button>
-            </div>
-          )}
-
-          {activeTab === 'dashboard' && (
-            <DashboardView
-              session={currentSession}
-              overview={overview}
-              loading={overviewLoading}
-              samples={samples}
-              interfaces={interfaces}
-              selectedInterface={selectedInterface}
-              onSelectInterface={handleSelectInterface}
-              isPolling={isPolling}
-              onTogglePolling={() => setIsPolling((p) => !p)}
-              pollIntervalMs={pollIntervalMs}
-              onChangeInterval={setPollIntervalMs}
-              resourcesAutoRefresh={resourcesAutoRefresh}
-              onToggleResourcesAutoRefresh={() => setResourcesAutoRefresh((v) => !v)}
-              resourceLastUpdated={resourceLastUpdated}
-              onNavigate={(tab) => setActiveTab(tab)}
-              onOpenCookies={() => {
-                setNetworkTab('cookies');
-                setActiveTab('network');
-              }}
-              detectingWan={detectingWan}
-              savingWan={savingWan}
-              onAutoDetectWan={handleAutoDetectWan}
-              onSaveManualWan={handleSaveManualWan}
-              onCreateProfile={() => setCreateProfileOpen(true)}
-              onRefresh={() => loadOverview(activeSessionId)}
-            />
-          )}
-
-          {activeTab === 'profiles' && (
-            <UserProfilesView
-              session={currentSession}
-              refreshKey={profileRefreshKey}
-              onProfilesChanged={() => loadOverview(activeSessionId)}
-            />
-          )}
-
-          {activeTab === 'users' && (
-            <HotspotUsersView
-              session={currentSession}
-              refreshKey={profileRefreshKey}
-              onCreateProfile={() => setCreateProfileOpen(true)}
-              onSendToPrint={handleSendToPrint}
-              onUsersChanged={() => loadOverview(activeSessionId)}
-            />
-          )}
-
-          {activeTab === 'active' && (
-            <ActiveSessionsView
-              sessionId={activeSessionId}
-              onSessionKicked={() => loadOverview(activeSessionId)}
-              onOpenCookies={() => {
-                setNetworkTab('cookies');
-                setActiveTab('network');
-              }}
-            />
-          )}
-
-          {activeTab === 'pppoe' && (
-            <PppoeManagementView
-              sessionId={activeSessionId}
-              interfaces={interfaces}
-              onDataChanged={() => loadOverview(activeSessionId)}
-            />
-          )}
-
-          {activeTab === 'vouchers' && (
-            <VoucherStudioView
-              session={currentSession}
-              initialSelection={printSelection}
-              onClearInitialSelection={() => setPrintSelection(null)}
-              onSessionUpdated={loadSessions}
-            />
-          )}
-
-          {activeTab === 'bandwidth' && (
-            <BandwidthMonitorView
-              sessionId={activeSessionId}
-              samples={samples}
-              interfaces={interfaces}
-              interfaceHistory={interfaceHistory}
-              selectedInterface={selectedInterface}
-              onSelectInterface={handleSelectInterface}
-              detectedWanInterface={overview?.detectedWanInterface}
-              savedWanInterface={currentSession.trafficInterface}
-              wanMethod={overview?.wanMethod}
-              detectingWan={detectingWan}
-              savingWan={savingWan}
-              onAutoDetectWan={handleAutoDetectWan}
-              onSaveManualWan={handleSaveManualWan}
-              isPolling={isPolling}
-              onTogglePolling={() => setIsPolling((p) => !p)}
-              pollIntervalMs={pollIntervalMs}
-              onChangeInterval={setPollIntervalMs}
-              onInterfacesChanged={() => loadOverview(activeSessionId)}
-            />
-          )}
-
-          {activeTab === 'network' && (
-            <NetworkClientsView
-              sessionId={activeSessionId}
-              interfaces={interfaces}
-              initialTab={networkTab}
-              onDnsSynced={async () => {
-                await Promise.all([loadSessions(), loadOverview(activeSessionId)]);
-              }}
-            />
-          )}
-
-          {activeTab === 'reports' && <SalesReportView session={currentSession} />}
-
-          {activeTab === 'sessions' && (
-            <RouterSessionsView
-              sessions={sessions}
-              activeSessionId={activeSessionId}
-              interfaces={interfaces}
-              onSelectSession={(id) => selectRouterSession(id || null)}
-              onSessionsChanged={async () => {
-                await loadSessions();
-              }}
-            />
-          )}
-        </main>
+        {authUser && (
+          <AdminProfileModal
+            open={adminProfileOpen}
+            initialTab={adminModalTab}
+            user={authUser}
+            onClose={() => setAdminProfileOpen(false)}
+            onUserUpdated={(updatedUser) => setAuthUser(updatedUser)}
+          />
+        )}
       </div>
-
-      {/* Mobile Fixed Thumb-Zone Bottom Navigation Bar */}
-      <nav
-        aria-label="Mobile quick navigation"
-        className="no-print lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 pb-safe"
-      >
-        <div className="grid grid-cols-5 items-center h-16">
-          {MOBILE_PRIMARY_TABS.map((tabId) => {
-            const item = NAV_ITEMS.find((n) => n.id === tabId)!;
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`h-full min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
-                  active
-                    ? 'text-blue-600 dark:text-blue-400'
-                    : 'text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                <Icon className="w-5 h-5" />
-                <span className="text-[10px] font-medium tracking-tight">{item.shortLabel}</span>
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen(true)}
-            className={`h-full min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
-              isSecondaryActive
-                ? 'text-blue-600 dark:text-blue-400'
-                : 'text-slate-500 dark:text-slate-400'
-            }`}
-          >
-            <MoreHorizontal className="w-5 h-5" />
-            <span className="text-[10px] font-medium tracking-tight">More</span>
-          </button>
-        </div>
-      </nav>
-
-      {/* Global Create Hotspot Profile Modal */}
-      <CreateProfileModal
-        open={createProfileOpen}
-        session={currentSession}
-        editingProfile={null}
-        onClose={() => setCreateProfileOpen(false)}
-        onSaved={() => {
-          setProfileRefreshKey((k) => k + 1);
-          loadOverview(activeSessionId);
-        }}
-      />
-
-      <AdminProfileModal
-        open={adminProfileOpen}
-        initialTab={adminModalTab}
-        user={authUser}
-        onClose={() => setAdminProfileOpen(false)}
-        onUserUpdated={(updatedUser) => setAuthUser(updatedUser)}
-      />
-    </div>
+    </MotionConfig>
   );
 }

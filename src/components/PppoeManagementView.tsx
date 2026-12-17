@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   Check,
   Copy,
@@ -677,58 +678,40 @@ export function PppoeManagementView({
 
       {/* Segmented Tabs + Search Bar */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="grid grid-cols-2 sm:inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1 gap-1">
-          <button
-            type="button"
-            onClick={() => setTab('secrets')}
-            className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-[32px] px-3 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-              tab === 'secrets'
-                ? 'bg-blue-600 text-white'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Users className="w-3.5 h-3.5" />
-            Secrets ({secrets.length})
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab('active')}
-            className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-[32px] px-3 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-              tab === 'active'
-                ? 'bg-blue-600 text-white'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <UserCheck className="w-3.5 h-3.5" />
-            Active ({activeSessions.length})
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab('profiles')}
-            className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-[32px] px-3 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-              tab === 'profiles'
-                ? 'bg-blue-600 text-white'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Lock className="w-3.5 h-3.5" />
-            Profiles ({profiles.length})
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab('servers')}
-            className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-[32px] px-3 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-              tab === 'servers'
-                ? 'bg-blue-600 text-white'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Server className="w-3.5 h-3.5" />
-            Servers ({servers.length})
-          </button>
+        <div className="grid grid-cols-2 sm:inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white/92 dark:bg-slate-900/92 backdrop-blur-xs p-1 gap-1">
+          {(
+            [
+              { key: 'secrets', label: `Secrets (${secrets.length})`, icon: Users },
+              { key: 'active', label: `Active (${activeSessions.length})`, icon: UserCheck },
+              { key: 'profiles', label: `Profiles (${profiles.length})`, icon: Lock },
+              { key: 'servers', label: `Servers (${servers.length})`, icon: Server },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => setTab(item.key)}
+                className={`relative inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-[32px] px-3 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  active
+                    ? 'text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="pppoe-tab"
+                    transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                    className="absolute inset-0 rounded-md bg-blue-600"
+                  />
+                )}
+                <Icon className="w-3.5 h-3.5 relative z-10" />
+                <span className="relative z-10">{item.label}</span>
+              </button>
+            );
+          })}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">

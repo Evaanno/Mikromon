@@ -16,6 +16,7 @@ import type {
   VoucherLayoutType,
   VoucherRadiusStyle,
 } from '../types/mikrotik';
+import { MotionModal } from './MotionPrimitives';
 import { VoucherCardPreview } from './VoucherCardPreview';
 
 interface VoucherTemplateDesignerModalProps {
@@ -87,8 +88,6 @@ export function VoucherTemplateDesignerModal({
     }
   }, [open, editingTemplate, hotspotName, dnsName, defaultLogoUrl]);
 
-  if (!open) return null;
-
   const fallbackUser: HotspotUser = sampleUser || {
     id: 'preview-1',
     server: 'hotspot1',
@@ -157,8 +156,12 @@ export function VoucherTemplateDesignerModal({
   };
 
   return (
-    <div className="no-print fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/65 backdrop-blur-xs">
-      <div className="w-full max-w-5xl max-h-[92vh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-2xl sm:rounded-xl overflow-hidden flex flex-col">
+    <MotionModal
+      open={open}
+      onBackdropClick={onClose}
+      backdropClassName="no-print fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/65 backdrop-blur-xs"
+      panelClassName="w-full max-w-5xl max-h-[92vh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-2xl sm:rounded-xl overflow-hidden flex flex-col shadow-xl"
+    >
         <div className="px-5 sm:px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
           <div className="min-w-0 pr-2">
             <h2 className="text-base font-semibold text-slate-900 dark:text-white truncate">
@@ -702,7 +705,6 @@ export function VoucherTemplateDesignerModal({
             </div>
           </div>
         </form>
-      </div>
-    </div>
+    </MotionModal>
   );
 }

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   CheckCircle2,
   Eye,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import { authApi, setAuthToken } from '../lib/api';
 import type { AuthUser } from '../types/mikrotik';
+import { MotionModal } from './MotionPrimitives';
 
 interface AdminProfileModalProps {
   open: boolean;
@@ -84,8 +86,6 @@ export function AdminProfileModal({
     };
   }, [open, initialTab, user]);
 
-  if (!open) return null;
-
   const initials =
     (displayName || username || 'A')
       .trim()
@@ -152,8 +152,12 @@ export function AdminProfileModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/60 backdrop-blur-xs">
-      <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-2xl sm:rounded-xl overflow-hidden max-h-[92vh] flex flex-col shadow-2xl">
+    <MotionModal
+      open={open}
+      onBackdropClick={onClose}
+      backdropClassName="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/60 backdrop-blur-xs"
+      panelClassName="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-2xl sm:rounded-xl overflow-hidden max-h-[92vh] flex flex-col shadow-2xl"
+    >
         <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center">
@@ -192,14 +196,22 @@ export function AdminProfileModal({
                 setError(null);
                 setNotice(null);
               }}
-              className={`min-h-[36px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all duration-150 ${
+              className={`relative min-h-[36px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors duration-150 ${
                 activeTab === 'profile'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  ? 'text-slate-900 dark:text-white'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <UserCog className="w-3.5 h-3.5" />
-              Profile Details
+              {activeTab === 'profile' && (
+                <motion.span
+                  layoutId="admin-modal-tab"
+                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                  className="absolute inset-0 rounded-lg bg-white dark:bg-slate-900 shadow-xs"
+                  aria-hidden="true"
+                />
+              )}
+              <UserCog className="relative z-10 w-3.5 h-3.5" />
+              <span className="relative z-10">Profile Details</span>
             </button>
             <button
               type="button"
@@ -208,14 +220,22 @@ export function AdminProfileModal({
                 setError(null);
                 setNotice(null);
               }}
-              className={`min-h-[36px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all duration-150 ${
+              className={`relative min-h-[36px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors duration-150 ${
                 activeTab === 'password'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  ? 'text-slate-900 dark:text-white'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <KeyRound className="w-3.5 h-3.5" />
-              Password Change
+              {activeTab === 'password' && (
+                <motion.span
+                  layoutId="admin-modal-tab"
+                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                  className="absolute inset-0 rounded-lg bg-white dark:bg-slate-900 shadow-xs"
+                  aria-hidden="true"
+                />
+              )}
+              <KeyRound className="relative z-10 w-3.5 h-3.5" />
+              <span className="relative z-10">Password Change</span>
             </button>
           </div>
 
@@ -443,7 +463,6 @@ export function AdminProfileModal({
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </MotionModal>
   );
 }

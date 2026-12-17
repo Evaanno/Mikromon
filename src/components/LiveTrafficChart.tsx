@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { Activity, Check, Pause, Play } from 'lucide-react';
+import { Activity, AlertTriangle, Check, Pause, Play } from 'lucide-react';
+import { evaluateDirectionThreshold } from '../lib/bandwidthThresholds';
 import { formatBps } from '../lib/format';
 import type { RouterInterface, TrafficSample } from '../types/mikrotik';
 
@@ -18,6 +19,10 @@ interface LiveTrafficChartProps {
   onTogglePolling: () => void;
   pollIntervalMs: number;
   onChangeInterval: (ms: number) => void;
+  rxThresholdBps?: number;
+  txThresholdBps?: number;
+  warningPct?: number;
+  alertsEnabled?: boolean;
   height?: number;
 }
 
@@ -36,6 +41,10 @@ export function LiveTrafficChart({
   onTogglePolling,
   pollIntervalMs,
   onChangeInterval,
+  rxThresholdBps = 0,
+  txThresholdBps = 0,
+  warningPct = 80,
+  alertsEnabled = false,
   height = 250,
 }: LiveTrafficChartProps) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
@@ -110,12 +119,41 @@ export function LiveTrafficChart({
   }));
 
   const hovered = hoverIdx !== null && points[hoverIdx] ? points[hoverIdx] : null;
+  const rxEval = alertsEnabled
+    ? evaluateDirectionThreshold(latest?.rxBps ?? 0, rxThresholdBps, warningPct)
+    : { status: 'normal' as const, pct: 0 };
+  const txEval = alertsEnabled
+    ? evaluateDirectionThreshold(latest?.txBps ?? 0, txThresholdBps, warningPct)
+    : { status: 'normal' as const, pct: 0 };
+  const overallAlert =
+    rxEval.status === 'exceeded' || txEval.status === 'exceeded'
+      ? 'exceeded'
+      : rxEval.status === 'warning' || txEval.status === 'warning'
+        ? 'warning'
+        : 'normal';
+
+  const rxLimitY =
+    alertsEnabled && rxThresholdBps > 0 && rxThresholdBps <= stats.maxBps * 1.05
+      ? padTop + plotH - (Math.min(rxThresholdBps, stats.maxBps) / stats.maxBps) * plotH
+      : null;
+  const txLimitY =
+    alertsEnabled && txThresholdBps > 0 && txThresholdBps <= stats.maxBps * 1.05
+      ? padTop + plotH - (Math.min(txThresholdBps, stats.maxBps) / stats.maxBps) * plotH
+      : null;
 
   return (
-    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">
+    <div
+      className={`bg-white/92 dark:bg-slate-900/92 backdrop-blur-xs border rounded-xl p-4 sm:p-5 transition-colors ${
+        overallAlert === 'exceeded'
+          ? 'border-red-400 dark:border-red-800/80 ring-1 ring-red-500/20'
+          : overallAlert === 'warning'
+            ? 'border-amber-300 dark:border-amber-700/80'
+            : 'border-slate-200 dark:border-slate-800'
+      }`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
         <div>
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
               Real-Time Interface Traffic
             </h2>
@@ -123,6 +161,18 @@ export function LiveTrafficChart({
               <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
                 Live
+              </span>
+            )}
+            {overallAlert === 'exceeded' && (
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-red-600 dark:text-red-400">
+                <AlertTriangle className="w-3.5 h-3.5 animate-pulse" />
+                Threshold Exceeded
+              </span>
+            )}
+            {overallAlert === 'warning' && (
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-600 dark:text-amber-400">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                Near Limit
               </span>
             )}
           </div>
@@ -228,12 +278,31 @@ export function LiveTrafficChart({
           <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
             <span className="w-2.5 h-0.5 bg-blue-600 inline-block" aria-hidden="true" />
             Rx Download
+            {rxEval.status === 'exceeded' && (
+              <span className="text-[10px] font-semibold text-red-600 dark:text-red-400">
+                OVER LIMIT
+              </span>
+            )}
+            {rxEval.status === 'warning' && (
+              <span className="text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                {Math.round(rxEval.pct)}%
+              </span>
+            )}
           </div>
-          <div className="text-lg font-semibold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
+          <div
+            className={`text-lg font-semibold font-mono tabular-nums mt-0.5 ${
+              rxEval.status === 'exceeded'
+                ? 'text-red-600 dark:text-red-400'
+                : rxEval.status === 'warning'
+                  ? 'text-amber-600 dark:text-amber-400'
+                  : 'text-slate-900 dark:text-white'
+            }`}
+          >
             {formatBps(latest?.rxBps ?? 0)}
           </div>
           <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
             Peak {formatBps(stats.peakRx)} · {latest?.rxPps ?? 0} pps
+            {alertsEnabled && rxThresholdBps > 0 ? ` · Limit ${formatBps(rxThresholdBps)}` : ''}
           </div>
         </div>
 
@@ -241,12 +310,31 @@ export function LiveTrafficChart({
           <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
             <span className="w-2.5 h-0.5 bg-emerald-600 inline-block" aria-hidden="true" />
             Tx Upload
+            {txEval.status === 'exceeded' && (
+              <span className="text-[10px] font-semibold text-red-600 dark:text-red-400">
+                OVER LIMIT
+              </span>
+            )}
+            {txEval.status === 'warning' && (
+              <span className="text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                {Math.round(txEval.pct)}%
+              </span>
+            )}
           </div>
-          <div className="text-lg font-semibold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
+          <div
+            className={`text-lg font-semibold font-mono tabular-nums mt-0.5 ${
+              txEval.status === 'exceeded'
+                ? 'text-red-600 dark:text-red-400'
+                : txEval.status === 'warning'
+                  ? 'text-amber-600 dark:text-amber-400'
+                  : 'text-slate-900 dark:text-white'
+            }`}
+          >
             {formatBps(latest?.txBps ?? 0)}
           </div>
           <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
             Peak {formatBps(stats.peakTx)} · {latest?.txPps ?? 0} pps
+            {alertsEnabled && txThresholdBps > 0 ? ` · Limit ${formatBps(txThresholdBps)}` : ''}
           </div>
         </div>
 
@@ -319,6 +407,52 @@ export function LiveTrafficChart({
               <path d={rxLine} fill="none" stroke="#2563EB" strokeWidth="2" strokeLinejoin="round" />
               <path d={txLine} fill="none" stroke="#16A34A" strokeWidth="2" strokeLinejoin="round" />
             </>
+          )}
+
+          {/* Threshold reference lines when in visible chart scale */}
+          {rxLimitY !== null && (
+            <g>
+              <line
+                x1={padLeft}
+                y1={rxLimitY}
+                x2={width - padRight}
+                y2={rxLimitY}
+                stroke="#EF4444"
+                strokeDasharray="5 4"
+                strokeWidth="1.25"
+                opacity="0.85"
+              />
+              <text
+                x={width - padRight - 4}
+                y={Math.max(padTop + 10, rxLimitY - 4)}
+                textAnchor="end"
+                className="fill-red-600 dark:fill-red-400 text-[10px] font-mono font-semibold"
+              >
+                Rx Limit ({formatBps(rxThresholdBps)})
+              </text>
+            </g>
+          )}
+          {txLimitY !== null && (
+            <g>
+              <line
+                x1={padLeft}
+                y1={txLimitY}
+                x2={width - padRight}
+                y2={txLimitY}
+                stroke="#D97706"
+                strokeDasharray="4 4"
+                strokeWidth="1.25"
+                opacity="0.85"
+              />
+              <text
+                x={width - padRight - 4}
+                y={Math.min(padTop + plotH - 4, txLimitY + 11)}
+                textAnchor="end"
+                className="fill-amber-600 dark:fill-amber-400 text-[10px] font-mono font-semibold"
+              >
+                Tx Limit ({formatBps(txThresholdBps)})
+              </text>
+            </g>
           )}
 
           {/* X-axis timestamps */}

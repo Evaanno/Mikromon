@@ -3,6 +3,7 @@ import { Check, Copy, X } from 'lucide-react';
 import { mikrotikApi } from '../lib/api';
 import { formatExpiredMode } from '../lib/format';
 import type { ExpiredMode, HotspotProfile, RouterSession } from '../types/mikrotik';
+import { MotionModal } from './MotionPrimitives';
 
 export interface ProfileFormState {
   id?: string;
@@ -130,8 +131,6 @@ export function CreateProfileModal({
 
   const generatedPreview = useMemo(() => previewOnLoginScript(form), [form]);
 
-  if (!open) return null;
-
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -173,8 +172,11 @@ export function CreateProfileModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/60 backdrop-blur-xs">
-      <div className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-2xl sm:rounded-xl overflow-hidden max-h-[92vh] flex flex-col">
+    <MotionModal
+      open={open}
+      onBackdropClick={onClose}
+      panelClassName="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-2xl sm:rounded-xl overflow-hidden max-h-[92vh] flex flex-col shadow-xl"
+    >
         <div className="px-5 sm:px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
           <h2 className="text-base font-semibold text-slate-900 dark:text-white truncate pr-2">
             {form.id ? `Edit Hotspot Profile: ${form.name}` : 'Create Hotspot User Profile'}
@@ -402,7 +404,6 @@ export function CreateProfileModal({
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </MotionModal>
   );
 }

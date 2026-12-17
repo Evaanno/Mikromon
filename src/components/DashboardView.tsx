@@ -1,3 +1,4 @@
+import { motion } from 'motion/react';
 import { ArrowRight, Cpu, HardDrive, MemoryStick, Pause, Play, RefreshCw } from 'lucide-react';
 import { formatBps, formatBytes, formatCurrency } from '../lib/format';
 import type {
@@ -7,6 +8,7 @@ import type {
   TrafficSample,
 } from '../types/mikrotik';
 import { LiveTrafficChart } from './LiveTrafficChart';
+import { MOTION_EASE, StaggerBlock } from './MotionPrimitives';
 
 interface DashboardViewProps {
   session: RouterSession;
@@ -119,94 +121,103 @@ export function DashboardView({
       </div>
 
       {/* 4-Column KPI Strip (2x2 on mobile, 4-across on desktop) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-px bg-slate-200 dark:bg-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-        <button
-          type="button"
-          onClick={() => onNavigate('active')}
-          className="group text-left p-4 sm:p-5 bg-white dark:bg-slate-900 hover:bg-blue-50/50 dark:hover:bg-slate-800/70 transition-all duration-150"
-        >
-          <div className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
-            Active Sessions
-          </div>
-          <div className="text-xl sm:text-2xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white mt-1.5">
-            {overview?.activeCount ?? 0}
-          </div>
-          <div className="text-[11px] sm:text-xs text-emerald-700 dark:text-emerald-400 mt-1.5">
-            Online now · {overview?.pppoeActiveCount ?? 0} PPPoE
-          </div>
-        </button>
+      <StaggerBlock delay={0.03}>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-px bg-slate-200/80 dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-800/90 rounded-xl overflow-hidden backdrop-blur-xs">
+          <motion.button
+            whileTap={{ scale: 0.985 }}
+            type="button"
+            onClick={() => onNavigate('active')}
+            className="group text-left p-4 sm:p-5 bg-white/92 dark:bg-slate-900/92 hover:bg-blue-50/70 dark:hover:bg-slate-800/80 transition-colors duration-150"
+          >
+            <div className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+              Active Sessions
+            </div>
+            <div className="text-xl sm:text-2xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white mt-1.5">
+              {overview?.activeCount ?? 0}
+            </div>
+            <div className="text-[11px] sm:text-xs text-emerald-700 dark:text-emerald-400 mt-1.5">
+              Online now · {overview?.pppoeActiveCount ?? 0} PPPoE
+            </div>
+          </motion.button>
 
-        <button
-          type="button"
-          onClick={() => onNavigate('users')}
-          className="group text-left p-4 sm:p-5 bg-white dark:bg-slate-900 hover:bg-blue-50/50 dark:hover:bg-slate-800/70 transition-all duration-150"
-        >
-          <div className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
-            Hotspot Users
-          </div>
-          <div className="text-xl sm:text-2xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white mt-1.5">
-            {overview?.userCount ?? 0}
-          </div>
-          <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1.5">
-            {overview?.profileCount ?? 0} profiles
-          </div>
-        </button>
+          <motion.button
+            whileTap={{ scale: 0.985 }}
+            type="button"
+            onClick={() => onNavigate('users')}
+            className="group text-left p-4 sm:p-5 bg-white/92 dark:bg-slate-900/92 hover:bg-blue-50/70 dark:hover:bg-slate-800/80 transition-colors duration-150"
+          >
+            <div className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+              Hotspot Users
+            </div>
+            <div className="text-xl sm:text-2xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white mt-1.5">
+              {overview?.userCount ?? 0}
+            </div>
+            <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1.5">
+              {overview?.profileCount ?? 0} profiles
+            </div>
+          </motion.button>
 
-        <button
-          type="button"
-          onClick={() => onNavigate('bandwidth')}
-          className="group text-left p-4 sm:p-5 bg-white dark:bg-slate-900 hover:bg-blue-50/50 dark:hover:bg-slate-800/70 transition-all duration-150"
-        >
-          <div className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors truncate">
-            Live {selectedInterface}
-          </div>
-          <div className="text-lg sm:text-2xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white mt-1.5 truncate">
-            {formatBps(latestSample?.rxBps ?? 0)}
-          </div>
-          <div className="text-[11px] sm:text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-1.5 truncate">
-            Tx {formatBps(latestSample?.txBps ?? 0)}
-          </div>
-        </button>
+          <motion.button
+            whileTap={{ scale: 0.985 }}
+            type="button"
+            onClick={() => onNavigate('bandwidth')}
+            className="group text-left p-4 sm:p-5 bg-white/92 dark:bg-slate-900/92 hover:bg-blue-50/70 dark:hover:bg-slate-800/80 transition-colors duration-150"
+          >
+            <div className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors truncate">
+              Live {selectedInterface}
+            </div>
+            <div className="text-lg sm:text-2xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white mt-1.5 truncate">
+              {formatBps(latestSample?.rxBps ?? 0)}
+            </div>
+            <div className="text-[11px] sm:text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-1.5 truncate">
+              Tx {formatBps(latestSample?.txBps ?? 0)}
+            </div>
+          </motion.button>
 
-        <button
-          type="button"
-          onClick={() => onNavigate('reports')}
-          className="group text-left p-4 sm:p-5 bg-white dark:bg-slate-900 hover:bg-blue-50/50 dark:hover:bg-slate-800/70 transition-all duration-150"
-        >
-          <div className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
-            Today&apos;s Income (Activated)
-          </div>
-          <div className="text-lg sm:text-2xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white mt-1.5 truncate">
-            {formatCurrency(overview?.todayRevenue ?? 0, session.currency)}
-          </div>
-          <div className="text-[11px] sm:text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-1.5 truncate">
-            Mo: {formatCurrency(overview?.monthRevenue ?? 0, session.currency)} · Gen:{' '}
-            {formatCurrency(overview?.generatedRevenue ?? 0, session.currency)}
-          </div>
-        </button>
-      </div>
+          <motion.button
+            whileTap={{ scale: 0.985 }}
+            type="button"
+            onClick={() => onNavigate('reports')}
+            className="group text-left p-4 sm:p-5 bg-white/92 dark:bg-slate-900/92 hover:bg-blue-50/70 dark:hover:bg-slate-800/80 transition-colors duration-150"
+          >
+            <div className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+              Today&apos;s Income (Activated)
+            </div>
+            <div className="text-lg sm:text-2xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white mt-1.5 truncate">
+              {formatCurrency(overview?.todayRevenue ?? 0, session.currency)}
+            </div>
+            <div className="text-[11px] sm:text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-1.5 truncate">
+              Mo: {formatCurrency(overview?.monthRevenue ?? 0, session.currency)} · Gen:{' '}
+              {formatCurrency(overview?.generatedRevenue ?? 0, session.currency)}
+            </div>
+          </motion.button>
+        </div>
+      </StaggerBlock>
 
       {/* Dominant Visual Anchor: Live Bandwidth Chart */}
-      <LiveTrafficChart
-        samples={safeSamples}
-        interfaces={safeInterfaces}
-        selectedInterface={selectedInterface}
-        onSelectInterface={onSelectInterface}
-        detectedWanInterface={overview?.detectedWanInterface}
-        savedWanInterface={session.trafficInterface}
-        detectingWan={detectingWan}
-        savingWan={savingWan}
-        onAutoDetectWan={onAutoDetectWan}
-        onSaveManualWan={onSaveManualWan}
-        isPolling={isPolling}
-        onTogglePolling={onTogglePolling}
-        pollIntervalMs={pollIntervalMs}
-        onChangeInterval={onChangeInterval}
-        height={265}
-      />
+      <StaggerBlock delay={0.07}>
+        <LiveTrafficChart
+          samples={safeSamples}
+          interfaces={safeInterfaces}
+          selectedInterface={selectedInterface}
+          onSelectInterface={onSelectInterface}
+          detectedWanInterface={overview?.detectedWanInterface}
+          savedWanInterface={session.trafficInterface}
+          detectingWan={detectingWan}
+          savingWan={savingWan}
+          onAutoDetectWan={onAutoDetectWan}
+          onSaveManualWan={onSaveManualWan}
+          isPolling={isPolling}
+          onTogglePolling={onTogglePolling}
+          pollIntervalMs={pollIntervalMs}
+          onChangeInterval={onChangeInterval}
+          height={265}
+        />
+      </StaggerBlock>
 
       {/* Live All-Interface Traffic Strip */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+      <StaggerBlock delay={0.11}>
+        <div className="bg-white/92 dark:bg-slate-900/92 backdrop-blur-xs border border-slate-200/90 dark:border-slate-800/90 rounded-xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
@@ -397,12 +408,13 @@ export function DashboardView({
             </tbody>
           </table>
         </div>
-      </div>
+        </div>
+      </StaggerBlock>
 
       {/* Secondary Grid: System Resource Health + Recent Hotspot Log */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <StaggerBlock delay={0.15} className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Router Health Panel */}
-        <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+        <div className="lg:col-span-5 bg-white/92 dark:bg-slate-900/92 backdrop-blur-xs border border-slate-200/90 dark:border-slate-800/90 rounded-xl p-5">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3.5 border-b border-slate-100 dark:border-slate-800">
             <div className="flex items-center gap-2.5">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
@@ -469,15 +481,18 @@ export function DashboardView({
                 </span>
               </div>
               <div className="w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-                <div
-                  className={`h-full transition-all duration-500 ${
+                <motion.div
+                  initial={false}
+                  animate={{ scaleX: Math.min(1, Math.max(0, (resource?.cpuLoad ?? 0) / 100)) }}
+                  transition={{ duration: 0.45, ease: MOTION_EASE }}
+                  style={{ originX: 0 }}
+                  className={`h-full w-full ${
                     (resource?.cpuLoad ?? 0) >= 90
                       ? 'bg-red-500'
                       : (resource?.cpuLoad ?? 0) >= 75
                         ? 'bg-amber-500'
                         : 'bg-blue-600'
                   }`}
-                  style={{ width: `${Math.min(100, resource?.cpuLoad ?? 0)}%` }}
                 />
               </div>
             </div>
@@ -494,11 +509,14 @@ export function DashboardView({
                 </span>
               </div>
               <div className="w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-                <div
-                  className={`h-full transition-all duration-500 ${
+                <motion.div
+                  initial={false}
+                  animate={{ scaleX: Math.min(1, Math.max(0, memPct / 100)) }}
+                  transition={{ duration: 0.45, ease: MOTION_EASE }}
+                  style={{ originX: 0 }}
+                  className={`h-full w-full ${
                     memPct >= 85 ? 'bg-amber-500' : 'bg-emerald-600'
                   }`}
-                  style={{ width: `${Math.min(100, memPct)}%` }}
                 />
               </div>
               {resource && (
@@ -520,9 +538,12 @@ export function DashboardView({
                 </span>
               </div>
               <div className="w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-slate-500 dark:bg-slate-400 transition-all duration-500"
-                  style={{ width: `${Math.min(100, hddPct)}%` }}
+                <motion.div
+                  initial={false}
+                  animate={{ scaleX: Math.min(1, Math.max(0, hddPct / 100)) }}
+                  transition={{ duration: 0.45, ease: MOTION_EASE }}
+                  style={{ originX: 0 }}
+                  className="h-full w-full bg-slate-500 dark:bg-slate-400"
                 />
               </div>
             </div>
@@ -567,7 +588,7 @@ export function DashboardView({
         </div>
 
         {/* Hotspot System Log Table */}
-        <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col">
+        <div className="lg:col-span-7 bg-white/92 dark:bg-slate-900/92 backdrop-blur-xs border border-slate-200/90 dark:border-slate-800/90 rounded-xl p-5 flex flex-col">
           <div className="flex items-center justify-between pb-3.5 border-b border-slate-100 dark:border-slate-800">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
               Recent Hotspot &amp; System Logs
@@ -630,7 +651,7 @@ export function DashboardView({
             </table>
           </div>
         </div>
-      </div>
+      </StaggerBlock>
     </div>
   );
 }

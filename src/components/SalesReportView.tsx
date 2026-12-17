@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import { Calendar, Download, RefreshCw, Search, TrendingUp } from 'lucide-react';
 import { mikrotikApi } from '../lib/api';
 import { downloadCsv, formatCurrency } from '../lib/format';
@@ -7,6 +8,7 @@ import type {
   RouterSession,
   SalesReportEntry,
 } from '../types/mikrotik';
+import { MOTION_EASE, StaggerBlock } from './MotionPrimitives';
 
 interface SalesReportViewProps {
   session: RouterSession;
@@ -372,78 +374,80 @@ export function SalesReportView({ session }: SalesReportViewProps) {
       )}
 
       {/* 5-Column KPI Strip: Generated Pool + Used Day Income + Used Month Income + Realized Income + Net Margin */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-px bg-slate-200 dark:bg-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-        <div className="p-4 sm:p-5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors">
-          <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
-            Generated Voucher Revenue
+      <StaggerBlock delay={0.03}>
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-px bg-slate-200/80 dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-800/90 rounded-xl overflow-hidden backdrop-blur-xs">
+          <div className="p-4 sm:p-5 bg-white/92 dark:bg-slate-900/92 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors">
+            <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+              Generated Voucher Revenue
+            </div>
+            <div className="text-lg sm:text-2xl font-semibold font-mono tabular-nums text-amber-600 dark:text-amber-400 mt-1.5 truncate">
+              {formatCurrency(summary.generatedRevenue, session.currency)}
+            </div>
+            <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1 truncate">
+              {summary.generatedCount} generated · {summary.unusedCount} never activated (
+              {formatCurrency(summary.unusedRevenue, session.currency)})
+            </div>
           </div>
-          <div className="text-lg sm:text-2xl font-semibold font-mono tabular-nums text-amber-600 dark:text-amber-400 mt-1.5 truncate">
-            {formatCurrency(summary.generatedRevenue, session.currency)}
-          </div>
-          <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1 truncate">
-            {summary.generatedCount} generated · {summary.unusedCount} never activated (
-            {formatCurrency(summary.unusedRevenue, session.currency)})
-          </div>
-        </div>
 
-        <div className="p-4 sm:p-5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors">
-          <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
-            Day Income ({summary.activeDay})
+          <div className="p-4 sm:p-5 bg-white/92 dark:bg-slate-900/92 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors">
+            <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+              Day Income ({summary.activeDay})
+            </div>
+            <div className="text-lg sm:text-2xl font-semibold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 mt-1.5 truncate">
+              {formatCurrency(summary.dayIncome, session.currency)}
+            </div>
+            <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1">
+              {summary.dayCount} newly activated {summary.dayCount === 1 ? 'voucher' : 'vouchers'}
+            </div>
           </div>
-          <div className="text-lg sm:text-2xl font-semibold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 mt-1.5 truncate">
-            {formatCurrency(summary.dayIncome, session.currency)}
-          </div>
-          <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1">
-            {summary.dayCount} newly activated {summary.dayCount === 1 ? 'voucher' : 'vouchers'}
-          </div>
-        </div>
 
-        <div className="p-4 sm:p-5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors">
-          <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
-            Month Income ({summary.activeMonth})
+          <div className="p-4 sm:p-5 bg-white/92 dark:bg-slate-900/92 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors">
+            <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+              Month Income ({summary.activeMonth})
+            </div>
+            <div className="text-lg sm:text-2xl font-semibold font-mono tabular-nums text-blue-600 dark:text-blue-400 mt-1.5 truncate">
+              {formatCurrency(summary.monthIncome, session.currency)}
+            </div>
+            <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1">
+              {summary.monthCount} activated · Net {formatCurrency(summary.monthMargin, session.currency)}
+            </div>
           </div>
-          <div className="text-lg sm:text-2xl font-semibold font-mono tabular-nums text-blue-600 dark:text-blue-400 mt-1.5 truncate">
-            {formatCurrency(summary.monthIncome, session.currency)}
-          </div>
-          <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1">
-            {summary.monthCount} activated · Net {formatCurrency(summary.monthMargin, session.currency)}
-          </div>
-        </div>
 
-        <div className="p-4 sm:p-5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors">
-          <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
-            {periodScope === 'all'
-              ? 'Total Activated Income'
-              : periodScope === 'day'
-                ? 'Selected Day Income'
-                : 'Selected Month Income'}
+          <div className="p-4 sm:p-5 bg-white/92 dark:bg-slate-900/92 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors">
+            <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+              {periodScope === 'all'
+                ? 'Total Activated Income'
+                : periodScope === 'day'
+                  ? 'Selected Day Income'
+                  : 'Selected Month Income'}
+            </div>
+            <div className="text-lg sm:text-2xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white mt-1.5 truncate">
+              {formatCurrency(summary.totalSelling, session.currency)}
+            </div>
+            <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1">
+              {filteredUsed.length} activated {filteredUsed.length === 1 ? 'voucher' : 'vouchers'}
+            </div>
           </div>
-          <div className="text-lg sm:text-2xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white mt-1.5 truncate">
-            {formatCurrency(summary.totalSelling, session.currency)}
-          </div>
-          <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1">
-            {filteredUsed.length} activated {filteredUsed.length === 1 ? 'voucher' : 'vouchers'}
-          </div>
-        </div>
 
-        <div className="p-4 sm:p-5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors col-span-2 md:col-span-1">
-          <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
-            Net Margin (Realized)
-          </div>
-          <div className="text-lg sm:text-2xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white mt-1.5 truncate">
-            {formatCurrency(summary.netMargin, session.currency)}
-          </div>
-          <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Base cost: {formatCurrency(summary.totalCost, session.currency)}
+          <div className="p-4 sm:p-5 bg-white/92 dark:bg-slate-900/92 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors col-span-2 md:col-span-1">
+            <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+              Net Margin (Realized)
+            </div>
+            <div className="text-lg sm:text-2xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white mt-1.5 truncate">
+              {formatCurrency(summary.netMargin, session.currency)}
+            </div>
+            <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1">
+              Base cost: {formatCurrency(summary.totalCost, session.currency)}
+            </div>
           </div>
         </div>
-      </div>
+      </StaggerBlock>
 
       {/* Day & Month Breakdown Charts */}
       {(summary.dailyBars.length > 0 || summary.monthlyBars.length > 0) && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <StaggerBlock delay={0.07} className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Daily Generated vs First-Activation Income */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+          <div className="bg-white/92 dark:bg-slate-900/92 backdrop-blur-xs border border-slate-200/90 dark:border-slate-800/90 rounded-xl p-5">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
               <div className="flex items-center gap-2">
                 <Calendar className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
@@ -496,12 +500,18 @@ export function SalesReportView({ session }: SalesReportViewProps) {
                             : 'bg-slate-100 dark:bg-slate-800 group-hover:bg-slate-200/80 dark:group-hover:bg-slate-700/80'
                         }`}
                       >
-                        <div
-                          className="w-1/2 rounded-t-xs bg-amber-400/80 dark:bg-amber-400/70 transition-all duration-300"
+                        <motion.div
+                          initial={{ scaleY: 0 }}
+                          animate={{ scaleY: 1 }}
+                          transition={{ duration: 0.35, ease: MOTION_EASE }}
+                          className="w-1/2 rounded-t-xs bg-amber-400/80 dark:bg-amber-400/70 origin-bottom"
                           style={{ height: `${genPct}%` }}
                         />
-                        <div
-                          className={`w-1/2 rounded-t-xs transition-all duration-300 ${
+                        <motion.div
+                          initial={{ scaleY: 0 }}
+                          animate={{ scaleY: 1 }}
+                          transition={{ duration: 0.38, ease: MOTION_EASE }}
+                          className={`w-1/2 rounded-t-xs origin-bottom ${
                             isActive
                               ? 'bg-emerald-600'
                               : 'bg-emerald-500/90 group-hover:bg-emerald-500'
@@ -524,7 +534,7 @@ export function SalesReportView({ session }: SalesReportViewProps) {
           </div>
 
           {/* Monthly Generated vs First-Activation Income */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+          <div className="bg-white/92 dark:bg-slate-900/92 backdrop-blur-xs border border-slate-200/90 dark:border-slate-800/90 rounded-xl p-5">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
               <div className="flex items-center gap-2">
                 <TrendingUp className="w-4 h-4 text-blue-600 dark:text-blue-400" />
@@ -577,12 +587,18 @@ export function SalesReportView({ session }: SalesReportViewProps) {
                             : 'bg-slate-100 dark:bg-slate-800 group-hover:bg-slate-200/80 dark:group-hover:bg-slate-700/80'
                         }`}
                       >
-                        <div
-                          className="w-1/2 rounded-t-xs bg-amber-400/80 dark:bg-amber-400/70 transition-all duration-300"
+                        <motion.div
+                          initial={{ scaleY: 0 }}
+                          animate={{ scaleY: 1 }}
+                          transition={{ duration: 0.35, ease: MOTION_EASE }}
+                          className="w-1/2 rounded-t-xs bg-amber-400/80 dark:bg-amber-400/70 origin-bottom"
                           style={{ height: `${genPct}%` }}
                         />
-                        <div
-                          className={`w-1/2 rounded-t-xs transition-all duration-300 ${
+                        <motion.div
+                          initial={{ scaleY: 0 }}
+                          animate={{ scaleY: 1 }}
+                          transition={{ duration: 0.38, ease: MOTION_EASE }}
+                          className={`w-1/2 rounded-t-xs origin-bottom ${
                             isActive ? 'bg-blue-600' : 'bg-blue-600/85 group-hover:bg-blue-500'
                           }`}
                           style={{ height: `${incPct}%` }}
@@ -601,38 +617,56 @@ export function SalesReportView({ session }: SalesReportViewProps) {
               </div>
             )}
           </div>
-        </div>
+        </StaggerBlock>
       )}
 
       {/* Ledger Mode, Search, Period Scope & Profile Filter */}
       <div className="flex flex-wrap items-center gap-3">
-        <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+        <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100/90 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700">
           <button
             type="button"
             onClick={() => setLedgerMode('used')}
-            className={`min-h-[34px] px-3 text-xs font-medium rounded-md transition-colors ${
+            className={`relative min-h-[34px] px-3 text-xs font-medium rounded-md transition-colors ${
               ledgerMode === 'used'
-                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                ? 'text-slate-900 dark:text-white'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
             }`}
           >
-            Activated Income ({filteredUsed.length})
+            {ledgerMode === 'used' && (
+              <motion.span
+                layoutId="sales-ledger-mode"
+                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                className="absolute inset-0 rounded-md bg-white dark:bg-slate-700 shadow-xs"
+                aria-hidden="true"
+              />
+            )}
+            <span className="relative z-10">Activated Income ({filteredUsed.length})</span>
           </button>
           <button
             type="button"
             onClick={() => setLedgerMode('generated')}
-            className={`min-h-[34px] px-3 text-xs font-medium rounded-md transition-colors ${
+            className={`relative min-h-[34px] px-3 text-xs font-medium rounded-md transition-colors ${
               ledgerMode === 'generated'
-                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                ? 'text-slate-900 dark:text-white'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
             }`}
           >
-            Generated Vouchers ({filteredGeneratedAllStatuses.length})
+            {ledgerMode === 'generated' && (
+              <motion.span
+                layoutId="sales-ledger-mode"
+                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                className="absolute inset-0 rounded-md bg-white dark:bg-slate-700 shadow-xs"
+                aria-hidden="true"
+              />
+            )}
+            <span className="relative z-10">
+              Generated Vouchers ({filteredGeneratedAllStatuses.length})
+            </span>
           </button>
         </div>
 
         {ledgerMode === 'generated' && (
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100/90 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700">
             {([
               { id: 'all', label: 'All' },
               { id: 'never-activated', label: 'Never Activated' },
@@ -642,19 +676,27 @@ export function SalesReportView({ session }: SalesReportViewProps) {
                 key={st.id}
                 type="button"
                 onClick={() => setGeneratedStatusFilter(st.id)}
-                className={`min-h-[34px] px-2.5 text-xs font-medium rounded-md transition-colors ${
+                className={`relative min-h-[34px] px-2.5 text-xs font-medium rounded-md transition-colors ${
                   generatedStatusFilter === st.id
-                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                    ? 'text-slate-900 dark:text-white'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                {st.label}
+                {generatedStatusFilter === st.id && (
+                  <motion.span
+                    layoutId="sales-gen-status"
+                    transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                    className="absolute inset-0 rounded-md bg-white dark:bg-slate-700 shadow-xs"
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="relative z-10">{st.label}</span>
               </button>
             ))}
           </div>
         )}
 
-        <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+        <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100/90 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700">
           {([
             { id: 'all', label: 'All Time' },
             { id: 'day', label: 'By Day' },
@@ -664,13 +706,21 @@ export function SalesReportView({ session }: SalesReportViewProps) {
               key={tab.id}
               type="button"
               onClick={() => setPeriodScope(tab.id)}
-              className={`min-h-[34px] px-3 text-xs font-medium rounded-md transition-colors ${
+              className={`relative min-h-[34px] px-3 text-xs font-medium rounded-md transition-colors ${
                 periodScope === tab.id
-                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                  ? 'text-slate-900 dark:text-white'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              {tab.label}
+              {periodScope === tab.id && (
+                <motion.span
+                  layoutId="sales-period-scope"
+                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                  className="absolute inset-0 rounded-md bg-white dark:bg-slate-700 shadow-xs"
+                  aria-hidden="true"
+                />
+              )}
+              <span className="relative z-10">{tab.label}</span>
             </button>
           ))}
         </div>

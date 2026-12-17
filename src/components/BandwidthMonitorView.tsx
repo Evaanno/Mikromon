@@ -1,9 +1,30 @@
-import { useEffect, useState } from 'react';
-import { Activity, Edit3, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  Activity,
+  AlertTriangle,
+  BellRing,
+  Edit3,
+  Plus,
+  RefreshCw,
+  SlidersHorizontal,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { mikrotikApi } from '../lib/api';
+import {
+  bpsToUnitValue,
+  evaluateInterfaceThreshold,
+  loadBandwidthThresholds,
+  saveBandwidthThresholds,
+  unitValueToBps,
+  type BandwidthThresholdSettings,
+  type BandwidthUnit,
+} from '../lib/bandwidthThresholds';
 import { formatBps, formatBytes } from '../lib/format';
 import type { RouterInterface, SimpleQueue, TrafficSample } from '../types/mikrotik';
 import { LiveTrafficChart } from './LiveTrafficChart';
+import { MOTION_EASE } from './MotionPrimitives';
 
 interface BandwidthMonitorViewProps {
   sessionId: string;
@@ -104,6 +125,130 @@ export function BandwidthMonitorView({
     disabled: false,
   });
   const [savingQueue, setSavingQueue] = useState(false);
+
+  const [thresholdSettings, setThresholdSettings] = useState<BandwidthThresholdSettings>(() =>
+    loadBandwidthThresholds(sessionId)
+  );
+  const [thresholdsPanelOpen, setThresholdsPanelOpen] = useState(false);
+  const [thresholdScope, setThresholdScope] = useState<string>('__default__');
+  const [rxDraftValue, setRxDraftValue] = useState<string>('100');
+  const [rxDraftUnit, setRxDraftUnit] = useState<BandwidthUnit>('Mbps');
+  const [txDraftValue, setTxDraftValue] = useState<string>('50');
+  const [txDraftUnit, setTxDraftUnit] = useState<BandwidthUnit>('Mbps');
+  const [warningPctDraft, setWarningPctDraft] = useState<number>(80);
+  const [thresholdSavedMsg, setThresholdSavedMsg] = useState<string | null>(null);
+
+  const syncDraftsFromScope = (
+    settings: BandwidthThresholdSettings,
+    scope: string
+  ) => {
+    const rule =
+      scope !== '__default__' && settings.overrides[scope]
+        ? settings.overrides[scope]
+        : settings.defaultRule;
+    const rx = bpsToUnitValue(rule.rxLimitBps);
+    const tx = bpsToUnitValue(rule.txLimitBps);
+    setRxDraftValue(String(rx.value));
+    setRxDraftUnit(rx.unit);
+    setTxDraftValue(String(tx.value));
+    setTxDraftUnit(tx.unit);
+    setWarningPctDraft(settings.warningPct);
+  };
+
+  useEffect(() => {
+    const loaded = loadBandwidthThresholds(sessionId);
+    setThresholdSettings(loaded);
+    setThresholdScope('__default__');
+    syncDraftsFromScope(loaded, '__default__');
+  }, [sessionId]);
+
+  const interfaceEvaluations = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof evaluateInterfaceThreshold>>();
+    for (const iface of safeInterfaces) {
+      map.set(iface.name, evaluateInterfaceThreshold(iface, thresholdSettings));
+    }
+    return map;
+  }, [safeInterfaces, thresholdSettings]);
+
+  const exceededInterfaces = useMemo(
+    () =>
+      safeInterfaces.filter(
+        (iface) => interfaceEvaluations.get(iface.name)?.level === 'exceeded'
+      ),
+    [safeInterfaces, interfaceEvaluations]
+  );
+
+  const warningInterfaces = useMemo(
+    () =>
+      safeInterfaces.filter(
+        (iface) => interfaceEvaluations.get(iface.name)?.level === 'warning'
+      ),
+    [safeInterfaces, interfaceEvaluations]
+  );
+
+  const selectedRule = useMemo(
+    () =>
+      thresholdSettings.overrides[selectedInterface] || thresholdSettings.defaultRule,
+    [thresholdSettings, selectedInterface]
+  );
+
+  const handleToggleAlertsEnabled = () => {
+    const next: BandwidthThresholdSettings = {
+      ...thresholdSettings,
+      enabled: !thresholdSettings.enabled,
+    };
+    setThresholdSettings(next);
+    saveBandwidthThresholds(sessionId, next);
+  };
+
+  const handleSaveThresholds = (e: React.FormEvent) => {
+    e.preventDefault();
+    const nextRule = {
+      rxLimitBps: unitValueToBps(Number(rxDraftValue), rxDraftUnit),
+      txLimitBps: unitValueToBps(Number(txDraftValue), txDraftUnit),
+    };
+    const next: BandwidthThresholdSettings = {
+      ...thresholdSettings,
+      enabled: true,
+      warningPct: warningPctDraft,
+      defaultRule:
+        thresholdScope === '__default__' ? nextRule : thresholdSettings.defaultRule,
+      overrides:
+        thresholdScope === '__default__'
+          ? thresholdSettings.overrides
+          : {
+              ...thresholdSettings.overrides,
+              [thresholdScope]: nextRule,
+            },
+    };
+    setThresholdSettings(next);
+    saveBandwidthThresholds(sessionId, next);
+    setThresholdSavedMsg(
+      thresholdScope === '__default__'
+        ? 'Saved default bandwidth threshold limits.'
+        : `Saved custom threshold limits for ${thresholdScope}.`
+    );
+  };
+
+  const handleRemoveOverride = (ifaceName: string) => {
+    const nextOverrides = { ...thresholdSettings.overrides };
+    delete nextOverrides[ifaceName];
+    const next: BandwidthThresholdSettings = {
+      ...thresholdSettings,
+      overrides: nextOverrides,
+    };
+    setThresholdSettings(next);
+    saveBandwidthThresholds(sessionId, next);
+    syncDraftsFromScope(next, ifaceName);
+    setThresholdSavedMsg(`Reset ${ifaceName} to use default threshold limits.`);
+  };
+
+  const openThresholdEditorFor = (scope: string) => {
+    setThresholdScope(scope);
+    syncDraftsFromScope(thresholdSettings, scope);
+    setThresholdSavedMsg(null);
+    setThresholdsPanelOpen(true);
+  };
 
   const loadQueues = async () => {
     setLoadingQueues(true);
@@ -214,6 +359,37 @@ export function BandwidthMonitorView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <button
+            type="button"
+            onClick={() => {
+              if (!thresholdsPanelOpen) {
+                syncDraftsFromScope(thresholdSettings, thresholdScope);
+                setThresholdSavedMsg(null);
+              }
+              setThresholdsPanelOpen((o) => !o);
+            }}
+            className={`inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-[36px] px-3.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 flex-1 sm:flex-initial ${
+              exceededInterfaces.length > 0
+                ? 'border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 hover:bg-red-100/80 dark:hover:bg-red-950/60'
+                : warningInterfaces.length > 0
+                  ? 'border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 hover:bg-amber-100/80'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            {exceededInterfaces.length > 0 ? (
+              <AlertTriangle className="w-3.5 h-3.5 animate-pulse" />
+            ) : (
+              <BellRing className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {exceededInterfaces.length > 0
+                ? `Threshold Alerts (${exceededInterfaces.length})`
+                : warningInterfaces.length > 0
+                  ? `Near Limit (${warningInterfaces.length})`
+                  : 'Alert Limits'}
+            </span>
+          </button>
+
           {onAutoDetectWan && (
             <button
               type="button"
@@ -247,20 +423,308 @@ export function BandwidthMonitorView({
         </div>
       )}
 
+      {/* Traffic Threshold Configuration Panel */}
+      <AnimatePresence initial={false}>
+        {thresholdsPanelOpen && (
+          <motion.form
+            key="threshold-config-panel"
+            initial={{ opacity: 0, y: -10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.2, ease: MOTION_EASE }}
+            onSubmit={handleSaveThresholds}
+            className="bg-white/92 dark:bg-slate-900/92 backdrop-blur-xs border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-4 text-xs"
+          >
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                <SlidersHorizontal className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                Traffic Threshold Alert Limits
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Highlight interfaces and live waveforms when Rx download or Tx upload exceeds your specified limits (0 disables direction limit)
+              </p>
+            </div>
+            <div className="flex items-center gap-3">
+              <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-slate-700 dark:text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={thresholdSettings.enabled}
+                  onChange={handleToggleAlertsEnabled}
+                  className="w-4 h-4 rounded border-slate-300 text-blue-600"
+                />
+                Alerts Enabled
+              </label>
+              <button
+                type="button"
+                onClick={() => setThresholdsPanelOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                aria-label="Close threshold settings"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {thresholdSavedMsg && (
+            <div className="p-2.5 rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300">
+              {thresholdSavedMsg}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 items-end">
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Target Scope
+              </label>
+              <select
+                value={thresholdScope}
+                onChange={(e) => {
+                  const nextScope = e.target.value;
+                  setThresholdScope(nextScope);
+                  syncDraftsFromScope(thresholdSettings, nextScope);
+                  setThresholdSavedMsg(null);
+                }}
+                className="w-full h-10 sm:h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
+              >
+                <option value="__default__">Default (All Interfaces)</option>
+                {safeInterfaces.map((iface) => (
+                  <option key={iface.id} value={iface.name}>
+                    {iface.name}
+                    {thresholdSettings.overrides[iface.name] ? ' (Custom Override)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Rx Download Limit
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={rxDraftValue}
+                  onChange={(e) => setRxDraftValue(e.target.value)}
+                  className="w-full h-10 sm:h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-mono"
+                />
+                <select
+                  aria-label="Rx limit unit"
+                  value={rxDraftUnit}
+                  onChange={(e) => setRxDraftUnit(e.target.value as BandwidthUnit)}
+                  className="h-10 sm:h-9 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-mono"
+                >
+                  <option value="Kbps">Kbps</option>
+                  <option value="Mbps">Mbps</option>
+                  <option value="Gbps">Gbps</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Tx Upload Limit
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={txDraftValue}
+                  onChange={(e) => setTxDraftValue(e.target.value)}
+                  className="w-full h-10 sm:h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-mono"
+                />
+                <select
+                  aria-label="Tx limit unit"
+                  value={txDraftUnit}
+                  onChange={(e) => setTxDraftUnit(e.target.value as BandwidthUnit)}
+                  className="h-10 sm:h-9 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-mono"
+                >
+                  <option value="Kbps">Kbps</option>
+                  <option value="Mbps">Mbps</option>
+                  <option value="Gbps">Gbps</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Early Warning Level
+              </label>
+              <select
+                value={warningPctDraft}
+                onChange={(e) => setWarningPctDraft(Number(e.target.value))}
+                className="w-full h-10 sm:h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-mono"
+              >
+                <option value={70}>70% of limit</option>
+                <option value={80}>80% of limit</option>
+                <option value={90}>90% of limit</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 mr-1">
+                Quick Presets:
+              </span>
+              {[
+                { label: '10M / 10M', rx: 10, rxU: 'Mbps' as BandwidthUnit, tx: 10, txU: 'Mbps' as BandwidthUnit },
+                { label: '50M / 25M', rx: 50, rxU: 'Mbps' as BandwidthUnit, tx: 25, txU: 'Mbps' as BandwidthUnit },
+                { label: '100M / 50M', rx: 100, rxU: 'Mbps' as BandwidthUnit, tx: 50, txU: 'Mbps' as BandwidthUnit },
+                { label: '500M / 250M', rx: 500, rxU: 'Mbps' as BandwidthUnit, tx: 250, txU: 'Mbps' as BandwidthUnit },
+                { label: '1G / 1G', rx: 1, rxU: 'Gbps' as BandwidthUnit, tx: 1, txU: 'Gbps' as BandwidthUnit },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => {
+                    setRxDraftValue(String(preset.rx));
+                    setRxDraftUnit(preset.rxU);
+                    setTxDraftValue(String(preset.tx));
+                    setTxDraftUnit(preset.txU);
+                  }}
+                  className="px-2 py-1 text-[11px] font-mono rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {thresholdScope !== '__default__' && thresholdSettings.overrides[thresholdScope] && (
+                <button
+                  type="button"
+                  onClick={() => handleRemoveOverride(thresholdScope)}
+                  className="min-h-[36px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium"
+                >
+                  Use Default
+                </button>
+              )}
+              <button
+                type="submit"
+                className="min-h-[36px] px-4 rounded-lg bg-blue-600 text-white hover:bg-blue-700 font-medium"
+              >
+                Save Limits
+              </button>
+            </div>
+          </div>
+          </motion.form>
+        )}
+      </AnimatePresence>
+
+      {/* Active Threshold Exceeded / Warning Banner */}
+      <AnimatePresence initial={false}>
+        {thresholdSettings.enabled &&
+          (exceededInterfaces.length > 0 || warningInterfaces.length > 0) && (
+            <motion.div
+              key="threshold-alert-banner"
+              initial={{ opacity: 0, y: -8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2, ease: MOTION_EASE }}
+              className={`rounded-xl border p-3.5 sm:p-4 space-y-2 text-xs backdrop-blur-xs ${
+                exceededInterfaces.length > 0
+                  ? 'border-red-300 dark:border-red-900 bg-red-50/90 dark:bg-red-950/35 text-red-900 dark:text-red-200'
+                  : 'border-amber-300 dark:border-amber-900 bg-amber-50/90 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200'
+              }`}
+            >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold">
+                <AlertTriangle
+                  className={`w-4 h-4 shrink-0 ${
+                    exceededInterfaces.length > 0
+                      ? 'text-red-600 dark:text-red-400 animate-pulse'
+                      : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                />
+                <span>
+                  {exceededInterfaces.length > 0
+                    ? `${exceededInterfaces.length} ${exceededInterfaces.length === 1 ? 'interface has' : 'interfaces have'} exceeded bandwidth threshold`
+                    : `${warningInterfaces.length} ${warningInterfaces.length === 1 ? 'interface is' : 'interfaces are'} approaching bandwidth threshold`}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => openThresholdEditorFor('__default__')}
+                className="text-[11px] font-medium underline hover:opacity-80"
+              >
+                Configure Thresholds
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {[...exceededInterfaces, ...warningInterfaces].map((iface) => {
+                const ev = interfaceEvaluations.get(iface.name);
+                if (!ev) return null;
+                const isExceeded = ev.level === 'exceeded';
+                const parts: string[] = [];
+                if (ev.rxStatus !== 'normal') {
+                  parts.push(
+                    `Rx ${formatBps(iface.rxBitsPerSecond)} / ${formatBps(ev.rule.rxLimitBps)} (${Math.round(ev.rxPct)}%)`
+                  );
+                }
+                if (ev.txStatus !== 'normal') {
+                  parts.push(
+                    `Tx ${formatBps(iface.txBitsPerSecond)} / ${formatBps(ev.rule.txLimitBps)} (${Math.round(ev.txPct)}%)`
+                  );
+                }
+                return (
+                  <button
+                    key={iface.id}
+                    type="button"
+                    onClick={() => onSelectInterface(iface.name)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-mono text-[11px] transition-colors ${
+                      isExceeded
+                        ? 'border-red-300 dark:border-red-800 bg-white/80 dark:bg-slate-900/80 text-red-700 dark:text-red-300 hover:bg-white'
+                        : 'border-amber-300 dark:border-amber-800 bg-white/80 dark:bg-slate-900/80 text-amber-800 dark:text-amber-300 hover:bg-white'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        isExceeded ? 'bg-red-500 animate-pulse' : 'bg-amber-500'
+                      }`}
+                    />
+                    <span className="font-semibold">{iface.name}:</span>
+                    <span>{parts.join(' · ')}</span>
+                  </button>
+                );
+              })}
+            </div>
+            </motion.div>
+          )}
+      </AnimatePresence>
+
       {/* All-Interface Live Traffic Grid */}
       <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
-        {safeInterfaces.map((iface) => {
+        {safeInterfaces.map((iface, idx) => {
           const isSelected = iface.name === selectedInterface;
           const pts = interfaceHistory[iface.name] || [];
+          const ev = interfaceEvaluations.get(iface.name);
+          const isExceeded = ev?.level === 'exceeded';
+          const isWarning = ev?.level === 'warning';
+          const maxUtilPct = ev ? Math.max(ev.rxPct, ev.txPct) : 0;
+
           return (
-            <button
+            <motion.button
               key={iface.id}
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.2, delay: Math.min(idx * 0.025, 0.2), ease: MOTION_EASE }}
+              whileHover={{ y: -2 }}
+              whileTap={{ scale: 0.985 }}
               type="button"
               onClick={() => onSelectInterface(iface.name)}
-              className={`text-left bg-white dark:bg-slate-900 rounded-xl p-4 border transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md ${
-                isSelected
-                  ? 'border-blue-500 ring-1 ring-blue-500/20 shadow-xs'
-                  : 'border-slate-200 dark:border-slate-800 hover:border-blue-400/70 dark:hover:border-blue-500/50'
+              className={`text-left bg-white/92 dark:bg-slate-900/92 backdrop-blur-xs rounded-xl p-4 border transition-colors duration-200 hover:shadow-md ${
+                isExceeded
+                  ? 'border-red-500 ring-1 ring-red-500/30 bg-red-50/40 dark:bg-red-950/25'
+                  : isWarning
+                    ? 'border-amber-400 dark:border-amber-600 ring-1 ring-amber-400/25 bg-amber-50/25 dark:bg-amber-950/15'
+                    : isSelected
+                      ? 'border-blue-500 ring-1 ring-blue-500/20 shadow-xs'
+                      : 'border-slate-200 dark:border-slate-800 hover:border-blue-400/70 dark:hover:border-blue-500/50'
               }`}
             >
               <div className="flex items-center justify-between gap-2">
@@ -275,16 +739,36 @@ export function BandwidthMonitorView({
                     </span>
                   )}
                 </span>
-                <span
-                  className={`text-[11px] font-medium shrink-0 ${
-                    iface.disabled
-                      ? 'text-slate-400'
-                      : iface.running
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : 'text-amber-600 dark:text-amber-400'
-                  }`}
-                >
-                  {iface.disabled ? 'Off' : iface.running ? 'Up' : 'Down'}
+                <span className="inline-flex items-center gap-1.5 shrink-0">
+                  {isExceeded && (
+                    <span
+                      title="Traffic threshold exceeded"
+                      className="inline-flex items-center gap-1 text-[10px] font-semibold text-red-600 dark:text-red-400"
+                    >
+                      <AlertTriangle className="w-3 h-3 animate-pulse" />
+                      ALERT
+                    </span>
+                  )}
+                  {!isExceeded && isWarning && (
+                    <span
+                      title="Approaching traffic threshold"
+                      className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-600 dark:text-amber-400"
+                    >
+                      <AlertTriangle className="w-3 h-3" />
+                      {Math.round(maxUtilPct)}%
+                    </span>
+                  )}
+                  <span
+                    className={`text-[11px] font-medium ${
+                      iface.disabled
+                        ? 'text-slate-400'
+                        : iface.running
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                    }`}
+                  >
+                    {iface.disabled ? 'Off' : iface.running ? 'Up' : 'Down'}
+                  </span>
                 </span>
               </div>
 
@@ -295,18 +779,71 @@ export function BandwidthMonitorView({
               <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-2 text-[11px] font-mono tabular-nums">
                 <div>
                   <span className="text-slate-400 block">Rx</span>
-                  <span className="text-blue-600 dark:text-blue-400 font-semibold">
+                  <span
+                    className={`font-semibold ${
+                      ev?.rxStatus === 'exceeded'
+                        ? 'text-red-600 dark:text-red-400'
+                        : ev?.rxStatus === 'warning'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-blue-600 dark:text-blue-400'
+                    }`}
+                  >
                     {formatBps(iface.rxBitsPerSecond)}
                   </span>
                 </div>
                 <div className="text-right">
                   <span className="text-slate-400 block">Tx</span>
-                  <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                  <span
+                    className={`font-semibold ${
+                      ev?.txStatus === 'exceeded'
+                        ? 'text-red-600 dark:text-red-400'
+                        : ev?.txStatus === 'warning'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-emerald-700 dark:text-emerald-400'
+                    }`}
+                  >
                     {formatBps(iface.txBitsPerSecond)}
                   </span>
                 </div>
               </div>
-            </button>
+
+              {thresholdSettings.enabled &&
+                ev &&
+                (ev.rule.rxLimitBps > 0 || ev.rule.txLimitBps > 0) &&
+                !iface.disabled && (
+                  <div className="mt-2 space-y-1">
+                    <div className="w-full h-1 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-300 ${
+                          isExceeded
+                            ? 'bg-red-500'
+                            : isWarning
+                              ? 'bg-amber-500'
+                              : 'bg-blue-500/70'
+                        }`}
+                        style={{ width: `${Math.min(100, maxUtilPct)}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 dark:text-slate-500">
+                      <span className="truncate">
+                        Limit {ev.rule.rxLimitBps > 0 ? formatBps(ev.rule.rxLimitBps) : '∞'} /{' '}
+                        {ev.rule.txLimitBps > 0 ? formatBps(ev.rule.txLimitBps) : '∞'}
+                      </span>
+                      <span
+                        className={
+                          isExceeded
+                            ? 'text-red-600 dark:text-red-400 font-semibold'
+                            : isWarning
+                              ? 'text-amber-600 dark:text-amber-400 font-semibold'
+                              : ''
+                        }
+                      >
+                        {Math.round(maxUtilPct)}%
+                      </span>
+                    </div>
+                  </div>
+                )}
+            </motion.button>
           );
         })}
       </div>
@@ -327,6 +864,10 @@ export function BandwidthMonitorView({
         onTogglePolling={onTogglePolling}
         pollIntervalMs={pollIntervalMs}
         onChangeInterval={onChangeInterval}
+        rxThresholdBps={selectedRule.rxLimitBps}
+        txThresholdBps={selectedRule.txLimitBps}
+        warningPct={thresholdSettings.warningPct}
+        alertsEnabled={thresholdSettings.enabled}
         height={270}
       />
 
@@ -345,20 +886,31 @@ export function BandwidthMonitorView({
         <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
           {safeInterfaces.map((iface) => {
             const isSelected = iface.name === selectedInterface;
+            const ev = interfaceEvaluations.get(iface.name);
+            const isExceeded = ev?.level === 'exceeded';
+            const isWarning = ev?.level === 'warning';
             return (
               <div
                 key={iface.id}
                 onClick={() => onSelectInterface(iface.name)}
                 className={`p-4 space-y-2.5 text-xs cursor-pointer transition-colors ${
-                  isSelected
-                    ? 'bg-blue-50/60 dark:bg-blue-950/30'
-                    : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
+                  isExceeded
+                    ? 'bg-red-50/40 dark:bg-red-950/20'
+                    : isSelected
+                      ? 'bg-blue-50/60 dark:bg-blue-950/30'
+                      : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="font-semibold text-sm text-slate-900 dark:text-white truncate">
-                      {iface.name}
+                    <div className="font-semibold text-sm text-slate-900 dark:text-white truncate flex items-center gap-1.5">
+                      <span className="truncate">{iface.name}</span>
+                      {isExceeded && (
+                        <AlertTriangle className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0 animate-pulse" />
+                      )}
+                      {!isExceeded && isWarning && (
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                      )}
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
                       {iface.type}
@@ -382,6 +934,14 @@ export function BandwidthMonitorView({
                     </span>
                     <button
                       type="button"
+                      onClick={() => openThresholdEditorFor(iface.name)}
+                      className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      title="Set threshold limit"
+                    >
+                      <SlidersHorizontal className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => openEditInterface(iface)}
                       className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
                       title="Edit interface"
@@ -393,19 +953,52 @@ export function BandwidthMonitorView({
                 <div className="grid grid-cols-2 gap-2 font-mono tabular-nums pt-1 border-t border-slate-100 dark:border-slate-800/80">
                   <div>
                     <span className="text-[11px] text-slate-400 block">Live Rx</span>
-                    <span className="text-blue-600 dark:text-blue-400 font-semibold">
+                    <span
+                      className={`font-semibold ${
+                        ev?.rxStatus === 'exceeded'
+                          ? 'text-red-600 dark:text-red-400'
+                          : ev?.rxStatus === 'warning'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-blue-600 dark:text-blue-400'
+                      }`}
+                    >
                       {formatBps(iface.rxBitsPerSecond)}
                     </span>
                   </div>
                   <div className="text-right">
                     <span className="text-[11px] text-slate-400 block">Live Tx</span>
-                    <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                    <span
+                      className={`font-semibold ${
+                        ev?.txStatus === 'exceeded'
+                          ? 'text-red-600 dark:text-red-400'
+                          : ev?.txStatus === 'warning'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                      }`}
+                    >
                       {formatBps(iface.txBitsPerSecond)}
                     </span>
                   </div>
                 </div>
-                <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                  Total: {formatBytes(iface.rxByte)} / {formatBytes(iface.txByte)}
+                <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  <span>Total: {formatBytes(iface.rxByte)} / {formatBytes(iface.txByte)}</span>
+                  {thresholdSettings.enabled && ev && (ev.rule.rxLimitBps > 0 || ev.rule.txLimitBps > 0) && (
+                    <span
+                      className={
+                        isExceeded
+                          ? 'text-red-600 dark:text-red-400 font-semibold'
+                          : isWarning
+                            ? 'text-amber-600 dark:text-amber-400 font-semibold'
+                            : ''
+                      }
+                    >
+                      {isExceeded
+                        ? 'Exceeded'
+                        : isWarning
+                          ? 'Near Limit'
+                          : `${Math.round(Math.max(ev.rxPct, ev.txPct))}%`}
+                    </span>
+                  )}
                 </div>
               </div>
             );
@@ -422,6 +1015,7 @@ export function BandwidthMonitorView({
                 <th className="py-2.5 px-3">Link State</th>
                 <th className="py-2.5 px-3 text-right">Live Rx</th>
                 <th className="py-2.5 px-3 text-right">Live Tx</th>
+                <th className="py-2.5 px-3">Threshold Alert</th>
                 <th className="py-2.5 px-3 text-right">Total Rx / Tx</th>
                 <th className="py-2.5 px-5 text-right">Edit</th>
               </tr>
@@ -429,14 +1023,20 @@ export function BandwidthMonitorView({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
               {safeInterfaces.map((iface) => {
                 const isSelected = iface.name === selectedInterface;
+                const ev = interfaceEvaluations.get(iface.name);
+                const isExceeded = ev?.level === 'exceeded';
+                const isWarning = ev?.level === 'warning';
+                const maxUtil = ev ? Math.round(Math.max(ev.rxPct, ev.txPct)) : 0;
                 return (
                   <tr
                     key={iface.id}
                     onClick={() => onSelectInterface(iface.name)}
                     className={`cursor-pointer transition-colors ${
-                      isSelected
-                        ? 'bg-blue-50/60 dark:bg-blue-950/30'
-                        : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
+                      isExceeded
+                        ? 'bg-red-50/40 dark:bg-red-950/20 hover:bg-red-50/70 dark:hover:bg-red-950/30'
+                        : isSelected
+                          ? 'bg-blue-50/60 dark:bg-blue-950/30'
+                          : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
                     }`}
                   >
                     <td className="py-3 px-5">
@@ -469,11 +1069,68 @@ export function BandwidthMonitorView({
                         </span>
                       )}
                     </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums text-blue-600 dark:text-blue-400 font-medium">
+                    <td
+                      className={`py-3 px-3 text-right font-mono tabular-nums font-medium ${
+                        ev?.rxStatus === 'exceeded'
+                          ? 'text-red-600 dark:text-red-400 font-semibold'
+                          : ev?.rxStatus === 'warning'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-blue-600 dark:text-blue-400'
+                      }`}
+                    >
                       {formatBps(iface.rxBitsPerSecond)}
                     </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400 font-medium">
+                    <td
+                      className={`py-3 px-3 text-right font-mono tabular-nums font-medium ${
+                        ev?.txStatus === 'exceeded'
+                          ? 'text-red-600 dark:text-red-400 font-semibold'
+                          : ev?.txStatus === 'warning'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                      }`}
+                    >
                       {formatBps(iface.txBitsPerSecond)}
+                    </td>
+                    <td
+                      className="py-3 px-3 whitespace-nowrap"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {!thresholdSettings.enabled || iface.disabled ? (
+                        <span className="text-[11px] text-slate-400">Off</span>
+                      ) : ev && (ev.rule.rxLimitBps > 0 || ev.rule.txLimitBps > 0) ? (
+                        <button
+                          type="button"
+                          onClick={() => openThresholdEditorFor(iface.name)}
+                          title="Customize interface threshold limits"
+                          className="inline-flex items-center gap-1.5 text-left hover:underline"
+                        >
+                          {isExceeded ? (
+                            <span className="inline-flex items-center gap-1 font-semibold text-red-600 dark:text-red-400">
+                              <AlertTriangle className="w-3.5 h-3.5 animate-pulse" />
+                              Exceeded ({maxUtil}%)
+                            </span>
+                          ) : isWarning ? (
+                            <span className="inline-flex items-center gap-1 font-semibold text-amber-600 dark:text-amber-400">
+                              <AlertTriangle className="w-3.5 h-3.5" />
+                              Near Limit ({maxUtil}%)
+                            </span>
+                          ) : (
+                            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                              OK ({maxUtil}%) ·{' '}
+                              {ev.rule.rxLimitBps > 0 ? formatBps(ev.rule.rxLimitBps) : '∞'}/
+                              {ev.rule.txLimitBps > 0 ? formatBps(ev.rule.txLimitBps) : '∞'}
+                            </span>
+                          )}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => openThresholdEditorFor(iface.name)}
+                          className="text-[11px] text-slate-400 hover:text-blue-600 dark:hover:text-blue-400"
+                        >
+                          Unlimited
+                        </button>
+                      )}
                     </td>
                     <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
                       {formatBytes(iface.rxByte)} / {formatBytes(iface.txByte)}

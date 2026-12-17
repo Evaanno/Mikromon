@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Download,
   FileText,
@@ -14,6 +14,7 @@ import {
   type VoucherExportOptions,
   type VoucherRenderItem,
 } from '../lib/voucherExport';
+import { MotionModal } from './MotionPrimitives';
 import { VoucherCardPreview } from './VoucherCardPreview';
 
 interface ShareVoucherModalProps {
@@ -31,14 +32,24 @@ export function ShareVoucherModal({
 }: ShareVoucherModalProps) {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [displayItems, setDisplayItems] = useState<VoucherRenderItem[]>(items);
 
-  if (!open || items.length === 0) return null;
+  useEffect(() => {
+    if (open && items.length > 0) {
+      setDisplayItems(items);
+      setStatusMessage(null);
+    }
+  }, [open, items]);
 
-  const isSingle = items.length === 1;
-  const first = items[0];
-  const baseName = isSingle
-    ? `voucher-${first.user.name}`
-    : `vouchers-${items.length}-${new Date().toISOString().slice(0, 10)}`;
+  const activeItems = items.length > 0 ? items : displayItems;
+  const isOpen = open && items.length > 0;
+  const isSingle = activeItems.length === 1;
+  const first = activeItems[0];
+  const baseName = first
+    ? isSingle
+      ? `voucher-${first.user.name}`
+      : `vouchers-${activeItems.length}-${new Date().toISOString().slice(0, 10)}`
+    : 'vouchers';
 
   const handleDownloadPng = async () => {
     setBusyAction('dl-png');
@@ -117,14 +128,20 @@ export function ShareVoucherModal({
   };
 
   return (
-    <div className="no-print fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/65 backdrop-blur-xs">
-      <div className="w-full max-w-2xl max-h-[92vh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-2xl sm:rounded-xl overflow-hidden flex flex-col">
+    <MotionModal
+      open={isOpen}
+      onBackdropClick={onClose}
+      backdropClassName="no-print fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/65 backdrop-blur-xs"
+      panelClassName="w-full max-w-2xl max-h-[92vh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-2xl sm:rounded-xl overflow-hidden flex flex-col shadow-xl"
+    >
+      {first && (
+        <>
         <div className="px-5 sm:px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
           <div className="min-w-0 pr-2">
             <h2 className="text-base font-semibold text-slate-900 dark:text-white truncate">
               {isSingle
                 ? `Share & Download Voucher · ${first.user.name}`
-                : `Share & Download ${items.length} Vouchers`}
+                : `Share & Download ${activeItems.length} Vouchers`}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               Export or share as high-resolution PNG image or print-ready PDF document
@@ -161,7 +178,7 @@ export function ShareVoucherModal({
             </div>
             {!isSingle && (
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Showing card 1 of {items.length} · Full PDF includes all {items.length} vouchers (PNG batch includes up to 48)
+                Showing card 1 of {activeItems.length} · Full PDF includes all {activeItems.length} vouchers (PNG batch includes up to 48)
               </p>
             )}
           </div>
@@ -229,7 +246,8 @@ export function ShareVoucherModal({
             Done
           </button>
         </div>
-      </div>
-    </div>
+        </>
+      )}
+    </MotionModal>
   );
 }

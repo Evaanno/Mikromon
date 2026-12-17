@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
   ArrowRight,
@@ -30,6 +31,7 @@ import type {
   WanCandidate,
 } from '../types/mikrotik';
 import { CurrencySelect } from './CurrencySelect';
+import { MOTION_EASE, MotionModal } from './MotionPrimitives';
 import { NginxConfigPanel } from './NginxConfigPanel';
 
 interface RouterGateViewProps {
@@ -364,8 +366,8 @@ export function RouterGateView({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
-      <header className="h-14 px-4 sm:px-6 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 sticky top-0 z-30">
+    <div className="min-h-screen bg-transparent text-slate-900 dark:text-slate-100 flex flex-col">
+      <header className="h-14 px-4 sm:px-6 bg-white/85 dark:bg-slate-900/85 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-4 sticky top-0 z-30">
         <span className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
           MikroMon
         </span>
@@ -447,7 +449,12 @@ export function RouterGateView({
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left: Add Router Form */}
-          <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 transition-all duration-200 hover:border-slate-300 dark:hover:border-slate-700 hover:shadow-sm">
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.24, ease: MOTION_EASE }}
+            className="lg:col-span-5 bg-white/92 dark:bg-slate-900/92 backdrop-blur-md border border-slate-200/90 dark:border-slate-800/90 rounded-xl p-4 sm:p-5 transition-colors duration-200 hover:border-slate-300 dark:hover:border-slate-700 hover:shadow-sm"
+          >
             <div className="pb-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
                 Add MikroTik Router
@@ -729,10 +736,15 @@ export function RouterGateView({
                 <ArrowRight className="w-4 h-4" />
               </button>
             </form>
-          </div>
+          </motion.div>
 
           {/* Right: Saved Routers List */}
-          <div className="lg:col-span-7 space-y-3">
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.26, delay: 0.05, ease: MOTION_EASE }}
+            className="lg:col-span-7 space-y-3"
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
                 Saved Router Sessions ({sessions.length})
@@ -743,7 +755,7 @@ export function RouterGateView({
             </div>
 
             {sessions.length === 0 ? (
-              <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-xl p-8 text-center space-y-2.5">
+              <div className="bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border border-dashed border-slate-300 dark:border-slate-700 rounded-xl p-8 text-center space-y-2.5">
                 <div className="w-11 h-11 rounded-full bg-slate-100 dark:bg-slate-800 mx-auto flex items-center justify-center text-slate-500 dark:text-slate-400">
                   <Server className="w-5 h-5" />
                 </div>
@@ -755,12 +767,16 @@ export function RouterGateView({
                 </p>
               </div>
             ) : (
-              sessions.map((s) => {
+              sessions.map((s, idx) => {
                 const test = testResults[s.id];
                 return (
-                  <div
+                  <motion.div
                     key={s.id}
-                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3 transition-all duration-200 hover:-translate-y-0.5 hover:border-slate-300 dark:hover:border-slate-700 hover:shadow-md"
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.22, delay: Math.min(idx * 0.04, 0.2), ease: MOTION_EASE }}
+                    whileHover={{ y: -2 }}
+                    className="bg-white/92 dark:bg-slate-900/92 backdrop-blur-md border border-slate-200/90 dark:border-slate-800/90 rounded-xl p-4 space-y-3 transition-colors duration-200 hover:border-slate-300 dark:hover:border-slate-700 hover:shadow-md"
                   >
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="flex items-center gap-3 min-w-0">
@@ -788,7 +804,7 @@ export function RouterGateView({
                           onClick={() => handleTest(s.id)}
                           className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[34px] px-3 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
                         >
-                          <Wifi className="w-3.5 h-3.5" />
+                          <Wifi className={`w-3.5 h-3.5 ${testingId === s.id ? 'animate-pulse text-blue-600' : ''}`} />
                           <span className="hidden xs:inline">{testingId === s.id ? '...' : 'Ping'}</span>
                         </button>
 
@@ -811,57 +827,67 @@ export function RouterGateView({
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
 
-                        <button
+                        <motion.button
+                          whileTap={{ scale: 0.97 }}
                           type="button"
                           onClick={() => onOpenRouter(s.id)}
                           className="col-span-4 sm:col-span-1 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[34px] px-3.5 text-xs font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition-colors whitespace-nowrap"
                         >
                           Open Management
                           <ArrowRight className="w-3.5 h-3.5" />
-                        </button>
+                        </motion.button>
                       </div>
                     </div>
 
-                    {test && (
-                      <div
-                        className={`p-2.5 rounded-lg text-xs flex items-center gap-2 ${
-                          test.ok
-                            ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900'
-                            : 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900'
-                        }`}
-                      >
-                        {test.ok ? (
-                          <CheckCircle2 className="w-4 h-4 shrink-0" />
-                        ) : (
-                          <XCircle className="w-4 h-4 shrink-0" />
-                        )}
-                        <span>{test.text}</span>
-                      </div>
-                    )}
-                  </div>
+                    <AnimatePresence>
+                      {test && (
+                        <motion.div
+                          initial={{ opacity: 0, y: -4 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -4 }}
+                          transition={{ duration: 0.16, ease: MOTION_EASE }}
+                          className={`p-2.5 rounded-lg text-xs flex items-center gap-2 ${
+                            test.ok
+                              ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900'
+                              : 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900'
+                          }`}
+                        >
+                          {test.ok ? (
+                            <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          ) : (
+                            <XCircle className="w-4 h-4 shrink-0" />
+                          )}
+                          <span>{test.text}</span>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </motion.div>
                 );
               })
             )}
-          </div>
+          </motion.div>
         </div>
       </main>
 
       {/* Edit Router Modal */}
-      {editingSession && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-slate-950/60 backdrop-blur-xs">
-          <div className="w-full sm:max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-2xl sm:rounded-xl overflow-hidden max-h-[92vh] flex flex-col">
-            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
-              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                Edit Router Session
-              </h2>
-              <button
-                type="button"
-                onClick={() => setEditingSession(null)}
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      <MotionModal
+        open={Boolean(editingSession)}
+        onBackdropClick={() => setEditingSession(null)}
+        backdropClassName="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-slate-950/60 backdrop-blur-xs"
+        panelClassName="w-full sm:max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-2xl sm:rounded-xl overflow-hidden max-h-[92vh] flex flex-col"
+      >
+        <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+            Edit Router Session
+          </h2>
+          <button
+            type="button"
+            onClick={() => setEditingSession(null)}
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
 
             <form onSubmit={handleSaveEdit} className="p-5 overflow-y-auto space-y-3.5 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -948,7 +974,7 @@ export function RouterGateView({
                       value={editForm.password}
                       onChange={(e) => setEditForm({ ...editForm, password: e.target.value })}
                       placeholder={
-                        editingSession.hasPassword && !editPasswordRevealed
+                        editingSession?.hasPassword && !editPasswordRevealed
                           ? 'Saved password hidden (click eye)'
                           : 'RouterOS password'
                       }
@@ -1147,32 +1173,31 @@ export function RouterGateView({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </MotionModal>
 
       {/* Nginx Reverse Proxy Config Modal */}
-      {nginxModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-slate-950/60 backdrop-blur-xs">
-          <div className="w-full sm:max-w-4xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-2xl sm:rounded-xl overflow-hidden max-h-[92vh] flex flex-col">
-            <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
-              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                Nginx Reverse Proxy Configurator
-              </h2>
-              <button
-                type="button"
-                onClick={() => setNginxModalOpen(false)}
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-4 overflow-y-auto">
-              <NginxConfigPanel compact />
-            </div>
-          </div>
+      <MotionModal
+        open={nginxModalOpen}
+        onBackdropClick={() => setNginxModalOpen(false)}
+        backdropClassName="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-slate-950/60 backdrop-blur-xs"
+        panelClassName="w-full sm:max-w-4xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-2xl sm:rounded-xl overflow-hidden max-h-[92vh] flex flex-col"
+      >
+        <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+            Nginx Reverse Proxy Configurator
+          </h2>
+          <button
+            type="button"
+            onClick={() => setNginxModalOpen(false)}
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
-      )}
+        <div className="p-4 overflow-y-auto">
+          <NginxConfigPanel compact />
+        </div>
+      </MotionModal>
     </div>
   );
 }
